@@ -15,6 +15,9 @@ The app works fully without an account. **Settings → Account & Cloud** is show
   - **Recording.** Once sync is set up, local changes are queued in `sync_outbox`, in the same Room transaction as the change.
   - **Order.** Each sync run pushes first, then pulls. A pull never overwrites unsent edits.
   - **When it runs.** WorkManager runs sync with a network constraint, after local changes, when the app starts, and when the connection comes back.
+  - **Adaptive sync (BL-098, backend ADR 0009).** While the app is visible it sends `POST /v1/sync/heartbeat` (at start and resume, then every `heartbeat_interval_seconds`, at most one per 10 s) and follows the server's policy until `expires_at`: one device batches changes until the interval; several devices, or Real-time, upload 2–4 s after a change and open the event stream `GET /v1/sync/events` (`changes` pulls, `policy` sends a heartbeat, `revoked` stops like `TENANT_NOT_FOUND`; reconnects with exponential backoff and jitter and pulls once per connection; a `429` or `404` falls back to the heartbeat's `changes_pending`). Going to the background closes the stream, sends a `background` heartbeat and hands queued changes to WorkManager. The heartbeat's `server_time` corrects local edit times. A server without the heartbeat (404) or with `capabilities.adaptive: false` keeps the schedule above.
+  - **Sync timing** (Settings → Account & Cloud, shown when the server has `sync.preferences`): Adaptive (default) or Real-time, and an interval of 5, 15, 30 or 60 minutes, saved with `If-Match`. The background WorkManager period follows the interval (at least 15 minutes). The server's policy is never saved as the preference.
+  - **Tasks resolve automatically** when the heartbeat reports `capabilities.auto_resolve`: task mutations carry `conflict_policy: auto`, `edited_at` and `field_edited_at` (per field and per `subtasks/<id>`, `reminders/<id>`, `attachments/<id>`), stamped when the edit is recorded and kept through retries and when later edits join the same outbox entry (`sync_outbox.editsJson`, Room schema 8). Patches carry only the changed fields (collections as whole arrays). The answer is always applied: the server's task replaces the local one, `resolution: deleted` deletes it here, and a `sync_hint` pulls now and syncs every 30 s for 10 minutes. No conflict copy, no prompt. Other kinds keep the version conflicts below.
   - **Conflicts keep both versions.** The cloud version keeps the id, the local version becomes "… (conflict copy)", and the conflict is listed as a sync issue. The copy is sent in the same run.
   - **Note conflicts can be resolved.** The issue remembers the conflict copy (`copyId`, Room schema 4). A banner above the note, or **Compare** in Settings → Sync issues, opens both versions; keep either one, combine both into the note, or keep both. The copy goes to Trash.
   - **Pictures** are uploaded before the note that uses them and downloaded when a note needs them.
@@ -26,11 +29,12 @@ The app works fully without an account. **Settings → Account & Cloud** is show
 | Part | Where |
 | --- | --- |
 | Sync engine, wire format, outbox recording, worker | `app/src/main/java/com/alondra1/app/data/sync/` (`SyncEngine`, `WireMapper`, `OutboxRecorder`, `SyncWorker`) |
+| Adaptive sync | `data/sync/` (`AdaptiveSync` lifecycle and scheduling, `AdaptivePolicy` policy and backoff, `SyncEvents` event stream, `EditStamps` edit times, `SyncPreferences`), `auth/SyncTimingSection.kt` |
 | API client, session, account and settings UI | `auth/` (`ApiClient`, `SessionStore`, `AccountRepository`, `CloudAccountSection`) |
 | Sync tables | `data/local/SyncEntities.kt`; Room schema 2 adds them (`MIGRATION_1_2`), schema 4 adds `sync_issues.copyId` (`MIGRATION_3_4`) |
 | Note conflicts | `domain/NoteMerge.kt`, `NotesRepository.resolveConflict`, `features/notes/NoteConflictScreen.kt` |
 
 ## Tests
 
-- `SyncEngineTest` and `WireMapperTest` (JVM, MockWebServer) cover the contract behaviour, including a note conflict that is then combined. All features: [FEATURE-MAP.md](FEATURE-MAP.md).
+- `SyncEngineTest` and `WireMapperTest` (JVM, MockWebServer) cover the contract behaviour, including a note conflict that is then combined. Adaptive sync: `AdaptivePolicyTest`, `EditStampsTest` (pure) and `AdaptiveSyncFlowTest` (heartbeat, event stream, auto resolution, older server, preference, against MockWebServer). All features: [FEATURE-MAP.md](FEATURE-MAP.md).
 - To check against a real backend, run the devserver (`go run ./cmd/devserver -addr 127.0.0.1:8080 -dir .dev -grant-paid` in heygenda-backend), install the debug build on an emulator, and sign in. The codes are written to `.dev/codes.json` instead of being emailed.

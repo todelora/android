@@ -45,6 +45,15 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
         }
 
+        /**
+         * The background schedule follows the preferred interval (adaptive sync's `sync.preferences`); WorkManager runs
+         * periodic work at most every 15 minutes, so 5 minutes means 15 here. Foreground timing comes from the policy.
+         */
+        fun updatePeriodic(context: Context, minutes: Int) {
+            val request = PeriodicWorkRequestBuilder<SyncWorker>(minutes.coerceAtLeast(15).toLong(), TimeUnit.MINUTES).setConstraints(network).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, request)
+        }
+
         fun cancel(context: Context) {
             WorkManager.getInstance(context).cancelUniqueWork(SOON)
             WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)

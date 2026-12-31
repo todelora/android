@@ -43,7 +43,10 @@ class AppContainer(
     /** This device's copies of shared lists (an encrypted file per account in the app; in memory in tests). */
     sharedListsCache: com.alondra1.app.data.repository.SharedListsCache = com.alondra1.app.data.repository.MemorySharedListsCache(),
 ) {
-    class Cloud(val session: SessionStore, val api: ApiClient, val account: AccountRepository, val engine: SyncEngine, val onSyncConfigured: (Boolean) -> Unit)
+    class Cloud(val session: SessionStore, val api: ApiClient, val account: AccountRepository, val engine: SyncEngine,
+        /** Adaptive sync (heartbeat, policy, event stream); null in tests that do not need it. */
+        val adaptive: com.alondra1.app.data.sync.AdaptiveSync? = null,
+        val onSyncConfigured: (Boolean) -> Unit)
 
     val syncEngine: SyncEngine? get() = cloud?.engine
 
@@ -99,9 +102,14 @@ class AppContainer(
             val api = ApiClient(endpoints.baseUrl, session, endpoints.http)
             val engine = SyncEngine(db, api, session, time, reminders, java.io.File(context.filesDir, "backups"),
                 com.alondra1.app.data.repository.NoteAssets(db, assetsDir, time), com.alondra1.app.data.repository.TaskFiles(db, taskFilesDir, time))
-            val recorder = OutboxRecorder(session, { engine }, { SyncWorker.requestSoon(context) })
-            val cloud = Cloud(session, api, AccountRepository(api, session), engine) { enabled ->
+            val adaptive = com.alondra1.app.data.sync.AdaptiveSync(api, session, engine, time,
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+                legacyRequestSync = { SyncWorker.requestSoon(context) },
+                onPreferredInterval = { minutes -> if (session.state.value.syncEnabled) SyncWorker.updatePeriodic(context, minutes) })
+            val recorder = OutboxRecorder(session, { engine }, { adaptive.localChange() })
+            val cloud = Cloud(session, api, AccountRepository(api, session), engine, adaptive) { enabled ->
                 if (enabled) { SyncWorker.schedulePeriodic(context); SyncWorker.requestSoon(context) } else SyncWorker.cancel(context)
+                adaptive.restart()
             }
             val telemetry = com.alondra1.app.data.telemetry.Telemetry(com.alondra1.app.data.telemetry.PrefsTelemetryStore(context),
                 com.alondra1.app.data.telemetry.ApiTelemetryTransport(api, session), com.alondra1.app.BuildConfig.VERSION_NAME,

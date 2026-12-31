@@ -22,6 +22,11 @@ data class OutboxEntity(
     val mutationId: String,
     val attempted: Boolean = false,
     val createdUtc: Long,
+    /**
+     * Tasks: the original local edit times of this change ([com.alondra1.app.data.sync.EditStamps], schema 8), for
+     * automatic conflict resolution. Kept through retries and composed per field when later edits join this entry.
+     */
+    val editsJson: String? = null,
 )
 
 /** Something the user should know about: a conflict copy was made, or the server rejected a change. */
