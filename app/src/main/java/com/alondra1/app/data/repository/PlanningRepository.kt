@@ -10,7 +10,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** A planning failure with the server's code and, for some codes, the extra fields of the error envelope. */
-class PlanningException(val code: String, message: String, val question: String? = null, val resetsAt: String? = null) : Exception(message)
+class PlanningException(
+    val code: String, message: String, val question: String? = null, val resetsAt: String? = null,
+    /** When to try again (Retry-After), e.g. with SAFETY_UNAVAILABLE and SAFETY_COOLDOWN. */
+    val retryAfterSeconds: Long? = null,
+) : Exception(message)
 
 /**
  * Plan for me over the cloud API (FEATURES_EXTENSION Part A): needs a signed-in account. The space is the synced one,
@@ -32,6 +36,6 @@ class PlanningRepository(private val api: ApiClient, private val session: Sessio
         block()
     } catch (e: ApiException) {
         val err = e.body // the error object of the envelope
-        throw PlanningException(e.code, e.message ?: "", err?.get("question")?.jsonPrimitive?.contentOrNull, err?.get("resets_at")?.jsonPrimitive?.contentOrNull)
+        throw PlanningException(e.code, e.message ?: "", err?.get("question")?.jsonPrimitive?.contentOrNull, err?.get("resets_at")?.jsonPrimitive?.contentOrNull, e.retryAfterSeconds)
     }
 }

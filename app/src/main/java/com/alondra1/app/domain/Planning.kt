@@ -122,8 +122,44 @@ object Planning {
         "PROVIDER_UNAVAILABLE", "INVALID_PROVIDER_OUTPUT" -> "The plan could not be made this time. Try again; your text is kept."
         "ACCOUNT_SUSPENDED" -> "Plan for me is turned off for this account. Your lists are still available."
         "PLAN_REQUIRED" -> GATE_PLAN_BODY
+        // BL-090 safety answers: fixed, neutral words that never name the rule, the category or the text.
+        "CONTENT_NOT_ALLOWED" -> SAFETY_TOPIC
+        "OUTPUT_NOT_ALLOWED" -> "Plan for me couldn't make a suitable plan for this. Try a different topic; no tasks were created."
+        "SUPPORT_SUGGESTED" -> SUPPORT_MESSAGE
+        "SAFETY_UNAVAILABLE" -> "Plan for me is unavailable right now. Your lists are still available."
+        "SAFETY_COOLDOWN" -> "Plan for me is paused for a while on this account. Your tasks and lists are not affected."
         else -> fallback?.takeIf(String::isNotBlank) ?: "The plan could not be made. Try again."
     }
+
+    const val SAFETY_TOPIC = "Plan for me can help with everyday tasks. Try a different topic."
+    const val SUPPORT_MESSAGE = "It sounds like you may be going through something hard. You don't have to face it alone: " +
+        "please reach out to someone you trust or a local crisis line. If you are in immediate danger, call your local emergency number."
+
+    /** Codes after which Plan for me waits for Retry-After before it can be asked again (never retried automatically). */
+    private val WAIT_CODES = setOf("SAFETY_UNAVAILABLE", "SAFETY_COOLDOWN")
+
+    /** Seconds to wait before Plan for me can be asked again; null when the code needs no wait. */
+    fun waitSeconds(code: String?, retryAfterSeconds: Long?): Long? =
+        if (code in WAIT_CODES) (retryAfterSeconds?.takeIf { it > 0 } ?: 60L).coerceAtMost(7 * 24 * 3600L) else null
+
+    /** "Try again in …" for a wait of [seconds]. */
+    fun waitText(seconds: Long): String {
+        val minutes = (seconds + 59) / 60
+        val hours = (seconds + 3599) / 3600
+        return when {
+            minutes <= 1 -> "Try again in a minute."
+            minutes < 60 -> "Try again in $minutes minutes."
+            hours == 1L -> "Try again in about an hour."
+            hours < 48 -> "Try again in about $hours hours."
+            else -> "Try again in about ${(hours + 23) / 24} days."
+        }
+    }
+
+    /** A request about self-harm or crisis: a supportive message, not an error, and no plan. */
+    fun isSupport(code: String?) = code == "SUPPORT_SUGGESTED"
+
+    /** A safety answer is shown in neutral colours, not as an error. */
+    fun isSafety(code: String?) = code in setOf("CONTENT_NOT_ALLOWED", "OUTPUT_NOT_ALLOWED", "SUPPORT_SUGGESTED", "SAFETY_UNAVAILABLE", "SAFETY_COOLDOWN")
 
     // The inline unlock banner (analytics spec §8.2): the same words on every client.
     const val GATE_ACCOUNT_TITLE = "Unlock Magic with a Todelora account"
