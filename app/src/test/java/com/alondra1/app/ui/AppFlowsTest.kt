@@ -187,6 +187,24 @@ class AppFlowsTest {
         assertTrue(runBlocking { !container.db.tasks().get(task.id)!!.completed })
     }
 
+    /** BL-030: the typed line is read for a repeat and "!", the hint says so before Add, and the title is cleaned. */
+    @Test fun naturalLanguageQuickAdd() {
+        startComposer()
+        rule.onNodeWithTag("quickAdd").performTextInput("Pay rent every month on the 1st !")
+        waitFor("quickAddHint")
+        rule.onNodeWithTag("quickAddHint").assertTextContains("monthly", substring = true).assertTextContains("important", substring = true)
+        rule.onNodeWithTag("quickAdd").performImeAction()
+        waitFor("task:Pay rent")
+        val task = runBlocking { container.db.tasks().all().single() }
+        assertEquals("Pay rent", task.title)
+        assertTrue(task.important)
+        assertEquals(1, task.dueDate?.dayOfMonth)
+        val rule = com.alondra1.app.domain.TaskJson.recurrence(task.recurrenceJson)
+        assertEquals(com.alondra1.app.domain.Frequency.Monthly, rule?.frequency)
+        assertEquals(task.dueDate, rule?.anchor)
+        waitGone("quickAddHint")
+    }
+
     @Test fun openTaskEditTitleAndBack() {
         runBlocking { container.todo.addTask("Draft title", view = com.alondra1.app.domain.SmartView.MY_DAY) }
         waitFor("task:Draft title")
