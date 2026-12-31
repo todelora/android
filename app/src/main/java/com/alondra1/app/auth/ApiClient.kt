@@ -21,7 +21,11 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /** A failed API call with the server's stable error code (or NETWORK when the server could not be reached). */
-class ApiException(val status: Int, val code: String, message: String, val body: JsonObject? = null) : Exception(message) {
+class ApiException(
+    val status: Int, val code: String, message: String, val body: JsonObject? = null,
+    /** Seconds from the Retry-After header (or the envelope's retry_after_seconds), when the server sent one. */
+    val retryAfterSeconds: Long? = null,
+) : Exception(message) {
     val isNetwork get() = code == "NETWORK"
 }
 
@@ -50,57 +54,60 @@ class ApiClient(
         return builder.method(method, requestBody).build()
     }
 
-    private suspend fun execute(req: Request): Pair<Int, JsonObject?> = withContext(Dispatchers.IO) {
+    private data class Answer(val status: Int, val body: JsonObject?, val retryAfter: Long? = null)
+
+    private suspend fun execute(req: Request): Answer = withContext(Dispatchers.IO) {
         try {
             http.newCall(req).execute().use { res ->
                 val text = res.body?.string().orEmpty()
                 val parsed = if (text.isBlank()) null else runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
-                res.code to parsed
+                Answer(res.code, parsed, res.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0 })
             }
         } catch (e: IOException) {
             throw ApiException(0, "NETWORK", "The Todelora cloud could not be reached.")
         }
     }
 
-    private fun failure(status: Int, body: JsonObject?): ApiException {
+    private fun failure(answer: Answer): ApiException {
+        val (status, body, retryAfter) = answer
         val error = body?.get("error")?.jsonObject
         return ApiException(status, error?.get("code")?.jsonPrimitive?.contentOrNull ?: "HTTP_$status",
-            error?.get("message")?.jsonPrimitive?.contentOrNull ?: "The request failed ($status).", error)
+            error?.get("message")?.jsonPrimitive?.contentOrNull ?: "The request failed ($status).", error,
+            retryAfter ?: error?.get("retry_after_seconds")?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it >= 0 })
     }
 
     /** Calls without authentication (sign-in, catalog). */
     suspend fun anonymous(method: String, path: String, body: JsonElement? = null): JsonObject {
-        val (status, out) = execute(request(method, path, body, null, null))
-        if (status !in 200..299) throw failure(status, out)
-        return out ?: JsonObject(emptyMap())
+        val answer = execute(request(method, path, body, null, null))
+        if (answer.status !in 200..299) throw failure(answer)
+        return answer.body ?: JsonObject(emptyMap())
     }
 
     /** Authenticated call; refreshes the access token once on 401, then gives up (the session is gone). */
     suspend fun call(method: String, path: String, body: JsonElement? = null, tenant: String? = null): JsonObject {
         val token = session.accessToken() ?: refresh() ?: throw ApiException(401, "UNAUTHENTICATED", "Sign in again.")
-        var (status, out) = execute(request(method, path, body, tenant, token))
-        if (status == 401) {
-            val fresh = refresh() ?: throw failure(status, out)
-            val retried = execute(request(method, path, body, tenant, fresh))
-            status = retried.first; out = retried.second
+        var answer = execute(request(method, path, body, tenant, token))
+        if (answer.status == 401) {
+            val fresh = refresh() ?: throw failure(answer)
+            answer = execute(request(method, path, body, tenant, fresh))
         }
-        if (status !in 200..299) throw failure(status, out)
-        return out ?: JsonObject(emptyMap())
+        if (answer.status !in 200..299) throw failure(answer)
+        return answer.body ?: JsonObject(emptyMap())
     }
 
     /** Uploads raw bytes (note pictures). Refreshes once on 401 like [call]. */
     suspend fun putBytes(path: String, bytes: ByteArray, contentType: String, tenant: String) {
-        suspend fun send(token: String): Pair<Int, JsonObject?> = execute(Request.Builder().url(baseUrl.trimEnd('/') + path)
+        suspend fun send(token: String): Answer = execute(Request.Builder().url(baseUrl.trimEnd('/') + path)
             .header("X-Request-ID", UUID.randomUUID().toString().replace("-", "").take(24))
             .header("Authorization", "Bearer $token").header("X-Tenant-ID", tenant)
             .put(bytes.toRequestBody(contentType.toMediaType())).build())
         val token = session.accessToken() ?: refresh() ?: throw ApiException(401, "UNAUTHENTICATED", "Sign in again.")
-        var (status, out) = send(token)
-        if (status == 401) {
-            val fresh = refresh() ?: throw failure(status, out)
-            val retried = send(fresh); status = retried.first; out = retried.second
+        var answer = send(token)
+        if (answer.status == 401) {
+            val fresh = refresh() ?: throw failure(answer)
+            answer = send(fresh)
         }
-        if (status !in 200..299) throw failure(status, out)
+        if (answer.status !in 200..299) throw failure(answer)
     }
 
     /** Downloads raw bytes; null when the server has no such object (404). */

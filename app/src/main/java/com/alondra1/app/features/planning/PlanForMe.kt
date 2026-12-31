@@ -51,7 +51,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -72,7 +77,11 @@ import java.util.Locale
 /** Where a saved plan went, so the caller can open it and offer Undo. */
 data class PlanSaved(val saved: TodoRepository.SavedPlan, val myDay: Boolean)
 
-private data class Failure(val message: String, val code: String? = null, val question: String? = null, val resetsAt: String? = null)
+internal data class Failure(
+    val message: String, val code: String? = null, val question: String? = null, val resetsAt: String? = null,
+    /** Seconds to wait before asking again (Retry-After of SAFETY_UNAVAILABLE and SAFETY_COOLDOWN). */
+    val waitSeconds: Long? = null,
+)
 
 private enum class Stage { INPUT, WORKING, PREVIEW }
 
@@ -99,7 +108,15 @@ fun PlanForMeSheet(container: AppContainer, onDismiss: () -> Unit, onSaved: (Pla
         if (planning == null || !signedInNow) return@LaunchedEffect
         planGate = try { !Planning.entitled(planning.quota()) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
     }
-    val canGenerate = planning != null && signedInNow && !planGate
+    // Retry-After (BL-090 SAFETY_UNAVAILABLE, SAFETY_COOLDOWN): Plan for me waits; nothing is retried automatically.
+    var waitUntil by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(waitUntil) {
+        val until = waitUntil ?: return@LaunchedEffect
+        kotlinx.coroutines.delay((until - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        waitUntil = null
+    }
+    val waiting = waitUntil != null
+    val canGenerate = planning != null && signedInNow && !planGate && !waiting
 
     var stage by remember { mutableStateOf(Stage.INPUT) }
     var topic by rememberSaveable { mutableStateOf("") }
@@ -151,7 +168,9 @@ fun PlanForMeSheet(container: AppContainer, onDismiss: () -> Unit, onSaved: (Pla
                 if (mine != generation.intValue) return@launch
                 stage = back
                 if (e.code == "PLAN_REQUIRED") { planGate = true; return@launch }
-                failure = Failure(Planning.errorMessage(e.code, e.message), e.code, e.question, e.resetsAt)
+                val wait = Planning.waitSeconds(e.code, e.retryAfterSeconds)
+                failure = Failure(Planning.errorMessage(e.code, e.message), e.code, e.question, e.resetsAt, wait)
+                waitUntil = wait?.let { android.os.SystemClock.elapsedRealtime() + it * 1000 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -224,7 +243,7 @@ fun PlanForMeSheet(container: AppContainer, onDismiss: () -> Unit, onSaved: (Pla
                 )
                 if (planning == null || !signedInNow) MagicGate(container, "account", Planning.GATE_ACCOUNT_TITLE, Planning.GATE_ACCOUNT_BODY + " Sign in or create an account in Settings → Account.", Modifier.testTag("planSignIn"))
                 else if (planGate) MagicGate(container, "plan", Planning.GATE_PLAN_TITLE, Planning.GATE_PLAN_BODY, Modifier.testTag("planGate"))
-                failure?.let { FailureText(it, onUsage) }
+                failure?.let { FailureText(it, waiting, onUsage) }
                 if (stage == Stage.WORKING) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -298,8 +317,8 @@ fun PlanForMeSheet(container: AppContainer, onDismiss: () -> Unit, onSaved: (Pla
                 OutlinedTextField(value = instruction, onValueChange = { instruction = it.take(2000) }, label = { Text("Adjust my plan") },
                     placeholder = { Text("For example: make it cheaper") }, modifier = Modifier.fillMaxWidth().testTag("planInstruction"))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { generate(Planning.Mode.REFINE) }, enabled = instruction.isNotBlank()) { Text("Adjust my plan") }
-                    OutlinedButton(onClick = { generate(Planning.Mode.ALTERNATIVE) }) { Text("Try another plan") }
+                    OutlinedButton(onClick = { generate(Planning.Mode.REFINE) }, enabled = instruction.isNotBlank() && !waiting) { Text("Adjust my plan") }
+                    OutlinedButton(onClick = { generate(Planning.Mode.ALTERNATIVE) }, enabled = !waiting) { Text("Try another plan") }
                 }
 
                 Picker("Save to", when (destination) { NEW_LIST -> "A new list"; MY_DAY -> "My Day"; else -> lists.firstOrNull { it.id == destination }?.name ?: "A new list" },
@@ -310,7 +329,7 @@ fun PlanForMeSheet(container: AppContainer, onDismiss: () -> Unit, onSaved: (Pla
                     Text("Include suggested due dates", modifier = Modifier.weight(1f))
                     AppSwitch(checked = includeDates, onCheckedChange = { includeDates = it }, modifier = Modifier.testTag("planDates"))
                 }
-                failure?.let { FailureText(it, onUsage) }
+                failure?.let { FailureText(it, waiting, onUsage) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = { close() }, modifier = Modifier.weight(1f)) { Text("Not now") }
                     Button(onClick = { save() }, enabled = !saving && d.selected.isNotEmpty() && (destination != NEW_LIST || d.title.isNotBlank()),
@@ -337,12 +356,33 @@ private fun <T> List<T>.move(index: Int, delta: Int): List<T> {
     return toMutableList().apply { add(target, removeAt(index)) }
 }
 
+/**
+ * The answer to a failed request. TalkBack announces it (polite live region) and focus moves to it. Safety answers
+ * (BL-090) use neutral, high-contrast colours rather than the error colour and never name the rule or the category.
+ */
 @Composable
-private fun FailureText(f: Failure, onUsage: () -> Unit) {
-    Column(Modifier.testTag("planError")) {
-        Text(if (f.code == "CLARIFICATION_REQUIRED" && f.question != null) "One more detail: ${f.question} Add it to your text and try again." else f.message,
-            color = MaterialTheme.colorScheme.error)
-        if (f.code == "QUOTA_EXCEEDED") TextButton(onClick = onUsage) { Text("Usage & limits") }
+internal fun FailureText(f: Failure, waiting: Boolean, onUsage: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(f) { runCatching { focus.requestFocus() } }
+    val text = buildString {
+        append(if (f.code == "CLARIFICATION_REQUIRED" && f.question != null) "One more detail: ${f.question} Add it to your text and try again." else f.message)
+        if (waiting && f.waitSeconds != null) append(" ").append(Planning.waitText(f.waitSeconds))
+    }
+    val support = Planning.isSupport(f.code)
+    val tag = if (support) "planSupport" else "planError"
+    val live = Modifier.focusRequester(focus).focusable().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+    if (Planning.isSafety(f.code)) {
+        androidx.compose.material3.Surface(
+            modifier = live.fillMaxWidth().testTag(tag), shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
+        }
+    } else {
+        Column(live.testTag(tag)) {
+            Text(text, color = MaterialTheme.colorScheme.error)
+            if (f.code == "QUOTA_EXCEEDED") TextButton(onClick = onUsage) { Text("Usage & limits") }
+        }
     }
 }
 

@@ -102,4 +102,35 @@ class PlanningTest {
         val usage = json("""{"available":true,"quota":{"plan":"free","scope":"user","limit":0,"used":0,"remaining":0,"resets_at":"2026-12-01T00:00:00Z","entitled":false}}""")
         assertEquals(listOf("Plan for me is part of Personal and Friends & Family, which are not available yet."), Planning.usageLines(usage) { it })
     }
+
+    // BL-090 / MAGIC-SAFE-06: each safety code has fixed, neutral words; only the waits honour Retry-After.
+    @Test fun safetyCodesHaveNeutralWordsAndOnlyTheWaitsHonourRetryAfter() {
+        assertEquals("Plan for me can help with everyday tasks. Try a different topic.", Planning.errorMessage("CONTENT_NOT_ALLOWED", "raw"))
+        assertTrue(Planning.errorMessage("OUTPUT_NOT_ALLOWED", "raw").contains("no tasks were created"))
+        assertEquals(Planning.SUPPORT_MESSAGE, Planning.errorMessage("SUPPORT_SUGGESTED", "raw"))
+        assertTrue(Planning.errorMessage("SAFETY_UNAVAILABLE", "raw").contains("unavailable right now"))
+        assertTrue(Planning.errorMessage("SAFETY_COOLDOWN", "raw").contains("not affected"))
+        listOf("CONTENT_NOT_ALLOWED", "OUTPUT_NOT_ALLOWED", "SUPPORT_SUGGESTED", "SAFETY_UNAVAILABLE", "SAFETY_COOLDOWN").forEach { code ->
+            val m = Planning.errorMessage(code, "raw").lowercase()
+            assertFalse(m.contains("raw"))
+            listOf("violen", "sexual", "self-harm", "hate", "weapon", "polic", "categor", "moderat").forEach { assertFalse("$code: $it", m.contains(it)) }
+            assertTrue(Planning.isSafety(code))
+        }
+        assertTrue(Planning.isSupport("SUPPORT_SUGGESTED")); assertFalse(Planning.isSupport("CONTENT_NOT_ALLOWED"))
+        assertFalse(Planning.isSafety("QUOTA_EXCEEDED"))
+
+        assertNull(Planning.waitSeconds("CONTENT_NOT_ALLOWED", 30))
+        assertNull(Planning.waitSeconds("OUTPUT_NOT_ALLOWED", 30))
+        assertNull(Planning.waitSeconds("SUPPORT_SUGGESTED", null))
+        assertEquals(120L, Planning.waitSeconds("SAFETY_UNAVAILABLE", 120))
+        assertEquals(60L, Planning.waitSeconds("SAFETY_UNAVAILABLE", null))
+        assertEquals(3600L, Planning.waitSeconds("SAFETY_COOLDOWN", 3600))
+        assertEquals(7 * 24 * 3600L, Planning.waitSeconds("SAFETY_COOLDOWN", 365 * 24 * 3600L))
+
+        assertEquals("Try again in a minute.", Planning.waitText(30))
+        assertEquals("Try again in 2 minutes.", Planning.waitText(120))
+        assertEquals("Try again in about an hour.", Planning.waitText(3600))
+        assertEquals("Try again in about 3 hours.", Planning.waitText(3 * 3600))
+        assertEquals("Try again in about 3 days.", Planning.waitText(3 * 24 * 3600))
+    }
 }
