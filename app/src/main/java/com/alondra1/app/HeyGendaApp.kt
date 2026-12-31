@@ -25,6 +25,13 @@ open class HeyGendaApp : Application() {
         }
         // Resume background sync after an app update or reboot, only if the user turned it on.
         container.cloud?.let { if (it.session.state.value.syncEnabled) it.onSyncConfigured(true) }
+        // Adaptive sync (BL-098): heartbeats and the event stream only while the app is visible; WorkManager otherwise.
+        container.cloud?.adaptive?.let { adaptive ->
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+                override fun onStart(owner: androidx.lifecycle.LifecycleOwner) = adaptive.onForeground()
+                override fun onStop(owner: androidx.lifecycle.LifecycleOwner) = adaptive.onBackground()
+            })
+        }
         // Attachments follow the space's plan, with or without Cloud Sync: asked again when the account or space changes.
         container.cloud?.let { cloud ->
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {

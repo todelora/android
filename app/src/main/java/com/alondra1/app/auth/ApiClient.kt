@@ -43,10 +43,11 @@ class ApiClient(
     private val refreshLock = Mutex()
     val configured get() = baseUrl.isNotBlank()
 
-    private fun request(method: String, path: String, body: JsonElement?, tenant: String?, auth: String?): Request {
+    private fun request(method: String, path: String, body: JsonElement?, tenant: String?, auth: String?, headers: Map<String, String> = emptyMap()): Request {
         val builder = Request.Builder().url(baseUrl.trimEnd('/') + path)
             .header("X-Request-ID", UUID.randomUUID().toString().replace("-", "").take(24))
             .header("Accept", "application/json")
+        headers.forEach { (k, v) -> builder.header(k, v) }
         auth?.let { builder.header("Authorization", "Bearer $it") }
         tenant?.let { builder.header("X-Tenant-ID", it) }
         val requestBody = body?.toString()?.toRequestBody("application/json".toMediaType())
@@ -84,15 +85,53 @@ class ApiClient(
     }
 
     /** Authenticated call; refreshes the access token once on 401, then gives up (the session is gone). */
-    suspend fun call(method: String, path: String, body: JsonElement? = null, tenant: String? = null): JsonObject {
+    suspend fun call(method: String, path: String, body: JsonElement? = null, tenant: String? = null, headers: Map<String, String> = emptyMap()): JsonObject {
         val token = session.accessToken() ?: refresh() ?: throw ApiException(401, "UNAUTHENTICATED", "Sign in again.")
-        var answer = execute(request(method, path, body, tenant, token))
+        var answer = execute(request(method, path, body, tenant, token, headers))
         if (answer.status == 401) {
             val fresh = refresh() ?: throw failure(answer)
-            answer = execute(request(method, path, body, tenant, fresh))
+            answer = execute(request(method, path, body, tenant, fresh, headers))
         }
         if (answer.status !in 200..299) throw failure(answer)
         return answer.body ?: JsonObject(emptyMap())
+    }
+
+    /** An open `text/event-stream` response; close [response] (or cancel [call]) to end it. */
+    class Stream(val call: okhttp3.Call, val response: okhttp3.Response)
+
+    /** Reads stay open longer than the stream's 25-second keepalive; a silent connection is dropped after a minute. */
+    private val streamHttp: OkHttpClient by lazy { http.newBuilder().readTimeout(60, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build() }
+
+    /**
+     * Opens a Server-Sent Events stream (adaptive sync). Refreshes once on 401 like [call]; any other non-2xx answer is
+     * thrown as [ApiException] with the server's code (for example `SYNC_EVENTS_LIMIT`, `SYNC_EVENTS_UNAVAILABLE`).
+     */
+    suspend fun openStream(path: String, tenant: String): Stream {
+        suspend fun open(token: String): Stream = withContext(Dispatchers.IO) {
+            val call = streamHttp.newCall(Request.Builder().url(baseUrl.trimEnd('/') + path)
+                .header("X-Request-ID", UUID.randomUUID().toString().replace("-", "").take(24))
+                .header("Accept", "text/event-stream").header("Cache-Control", "no-cache")
+                .header("Authorization", "Bearer $token").header("X-Tenant-ID", tenant).get().build())
+            try {
+                Stream(call, call.execute())
+            } catch (e: IOException) {
+                throw ApiException(0, "NETWORK", "The Todelora cloud could not be reached.")
+            }
+        }
+        fun refused(stream: Stream): ApiException = stream.response.use { res ->
+            val text = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+            failure(Answer(res.code, if (text.isBlank()) null else runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull(),
+                res.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0 }))
+        }
+        val token = session.accessToken() ?: refresh() ?: throw ApiException(401, "UNAUTHENTICATED", "Sign in again.")
+        var stream = open(token)
+        if (stream.response.code == 401) {
+            stream.response.close()
+            val fresh = refresh() ?: throw ApiException(401, "UNAUTHENTICATED", "Sign in again.")
+            stream = open(fresh)
+        }
+        if (stream.response.code !in 200..299) throw withContext(Dispatchers.IO) { refused(stream) }
+        return stream
     }
 
     /** Uploads raw bytes (note pictures). Refreshes once on 401 like [call]. */

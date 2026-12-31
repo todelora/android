@@ -64,6 +64,28 @@ class SyncEngine(
     private val _status = MutableStateFlow(SyncStatus())
     val status: StateFlow<SyncStatus> = _status
 
+    // ------------------------------------------------------------------------------------------- adaptive sync (BL-098)
+
+    /**
+     * True while the last heartbeat reported `capabilities.auto_resolve`: task mutations then ask the server to merge a
+     * stale base (`conflict_policy: auto`) instead of answering a conflict. Off by default, so old servers see nothing new.
+     */
+    @Volatile var autoResolve: Boolean = false
+    /** Server time minus this phone's time, from the last heartbeat: added to local edit times when they are stamped. */
+    @Volatile var clockOffsetMillis: Long = 0
+    /** Told about a push answer's `sync_hint` (the scheduler shortens the interval for a while). */
+    @Volatile var onSyncHint: ((SyncHint) -> Unit)? = null
+    /** A `sync_hint` asked for a pull after this run's pull already ran. */
+    private var pullAgain = false
+    /** Mutation ids sent in the current push with conflict_policy auto. */
+    private val autoSent = mutableSetOf<String>()
+
+    /** Queued local changes not yet acknowledged by the server. */
+    suspend fun pendingCount(): Int = sync.outbox().size
+
+    /** The event stream said access to the space ended (`revoked`): the same as TENANT_NOT_FOUND. */
+    suspend fun revoked(): SyncStatus = lock.withLock { fail(ApiException(404, "TENANT_NOT_FOUND", "Access to this space ended.")) }
+
     private fun set(state: SyncState, message: String? = null, synced: Boolean = false) {
         _status.value = SyncStatus(state, if (synced) time.now() else _status.value.lastSynced, message)
     }
@@ -183,7 +205,21 @@ class SyncEngine(
         val existing = sync.find(type.wire, id)
         val mutationId = if (existing != null && !existing.attempted) existing.mutationId else Ids.newId()
         sync.upsert(OutboxEntity(seq = existing?.seq ?: 0, entityType = type.wire, entityId = id, mutationId = mutationId, attempted = false,
-            createdUtc = existing?.createdUtc ?: time.now().toEpochMilli()))
+            createdUtc = existing?.createdUtc ?: time.now().toEpochMilli(), editsJson = if (type == EntityType.TASK) stampTask(id, existing) else existing?.editsJson))
+    }
+
+    /**
+     * Records when this task change was made (BL-098): the fields it changed take the current time, corrected by the
+     * server offset; fields of earlier edits in the same entry keep their times. Retries never call this.
+     */
+    private suspend fun stampTask(id: String, existing: OutboxEntity?): String? {
+        val task = db.tasks().get(id) ?: return existing?.editsJson
+        val now = time.now().toEpochMilli() + clockOffsetMillis
+        val previous = EditStamps.decode(existing?.editsJson)
+        val base = task.remoteJson?.let { runCatching { WireMapper.json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        // A first entry for a task that never synced was made when it was last modified (offline work queued later).
+        val at = if (previous == null && base == null) minOf(now, task.modifiedUtc.toEpochMilli() + clockOffsetMillis) else now
+        return EditStamps.next(previous, base, WireMapper.task(task), at).encode()
     }
 
     // ------------------------------------------------------------------------------------------- sync now
@@ -195,17 +231,22 @@ class SyncEngine(
             !s.signedIn -> set(SyncState.SIGN_IN_REQUIRED)
             otherAccount() -> set(SyncState.ERROR_PERMANENT, OTHER_ACCOUNT)
             s.tenantId == null -> set(SyncState.READY_OFF)
-            !s.syncEnabled -> set(SyncState.PAUSED)
+            // A sync stopped for good (access to the space ended) keeps saying why; a later run does not hide it.
+            !s.syncEnabled -> if (_status.value.state != SyncState.ERROR_PERMANENT) set(SyncState.PAUSED)
             else -> try {
                 set(SyncState.SYNCING)
+                pullAgain = false
+                autoSent.clear()
                 push(s.tenantId)
                 pull(s.tenantId)
+                pullAgain = false
                 mergeDuplicateTags()
                 // Note pictures are not downloaded: no Notes here (Todo-first desktop spec §8). Pictures of notes
                 // written on this phone before still upload with their note.
                 refreshTaskFileLimits(s.tenantId)
                 // Conflict copies are created while pushing: send them in this same run, not at the next sync.
                 if (sync.outbox().any { !it.attempted }) push(s.tenantId)
+                if (pullAgain) { pullAgain = false; pull(s.tenantId) } // a sync_hint arrived after this run's pull
                 val issues = sync.outbox().size
                 set(SyncState.SYNCED, if (issues > 0) "$issues changes still waiting" else null, synced = true)
             } catch (e: ApiException) {
@@ -266,6 +307,12 @@ class SyncEngine(
         val response = api.call("POST", "/v1/sync/push", buildJsonObject { put("mutations", buildJsonArray { mutations.forEach { add(it.second) } }) }, tenantId)
         val results = (response["results"] as? JsonArray).orEmpty().map { it.jsonObject }
         results.forEachIndexed { i, result -> handleResult(mutations[i].first, result) }
+        mutations.forEach { autoSent.remove(it.first.mutationId) }
+        // A merged conflict: pull now and sync more often for a while (bounded; never a retry loop).
+        SyncHint.parse(response["sync_hint"] as? JsonObject)?.let { hint ->
+            if (hint.pullNow) pullAgain = true
+            onSyncHint?.invoke(hint)
+        }
     }
 
     /** Pictures go up before the note that uses them; content-addressed, so a picture already in the cloud is not resent. */
@@ -364,16 +411,29 @@ class SyncEngine(
             EntityType.TAG_LINK.wire -> db.tags().link(row.entityId)?.let { Quad(WireMapper.tagLink(it), it.remoteJson, it.serverVersion, it.deletedUtc != null) }
             else -> null
         } ?: return null
+        val auto = autoResolve && row.entityType == EntityType.TASK.wire
+        val base = remoteJson?.let { runCatching { WireMapper.json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        val changes = if (auto) AutoMutation.changes(base, local) else null
         return buildJsonObject {
             put("mutation_id", row.mutationId)
             put("resource_type", row.entityType)
             put("resource_id", row.entityId)
+            if (auto) {
+                // Automatic resolution (BL-098): the original edit times go with the change, unchanged on retries.
+                val times = AutoMutation.times(EditStamps.decode(row.editsJson), if (version == null) null else base, local,
+                    changes ?: JsonObject(emptyMap()), row.createdUtc)
+                put("conflict_policy", "auto")
+                put("edited_at", times.editedAt.toString())
+                if (times.fieldEditedAt.isNotEmpty() && version != null && !deleted)
+                    put("field_edited_at", buildJsonObject { times.fieldEditedAt.forEach { (k, v) -> put(k, v.toString()) } })
+                autoSent += row.mutationId
+            }
             when {
                 version == null && deleted -> return null // created and deleted before it ever synced
                 version == null -> { put("action", "create"); put("resource", local) }
                 deleted -> { put("action", "delete"); put("base_version", version) }
                 else -> {
-                    put("action", "patch"); put("base_version", version); put("changes", diff(remoteJson, local))
+                    put("action", "patch"); put("base_version", version); put("changes", changes ?: diff(remoteJson, local))
                     // One completion record per task change, appended by the server in the same transaction, so a
                     // completed occurrence is recorded exactly once (the receipt makes retries safe).
                     if (row.entityType == EntityType.TASK.wire) db.completions().oldestUnsent(row.entityId)?.let { c ->
@@ -394,7 +454,9 @@ class SyncEngine(
     }
 
     private suspend fun handleResult(row: OutboxEntity, result: JsonObject) {
-        when (result["status"]?.jsonPrimitive?.contentOrNull) {
+        val status = result["status"]?.jsonPrimitive?.contentOrNull
+        if (status == "applied" && row.mutationId in autoSent) return applyAuto(row, result)
+        when (status) {
             "applied" -> db.withTransaction {
                 (result["record"] as? JsonObject)?.let { applyRecord(row.entityType, it, force = true) }
                     ?: markDeletedSynced(row.entityType, row.entityId)
@@ -419,6 +481,32 @@ class SyncEngine(
                 sync.complete(row.entityType, row.entityId, row.mutationId)
             }
         }
+    }
+
+    /**
+     * An auto task mutation is always applied (BL-098): the server's canonical task replaces the local one, the entry
+     * leaves the outbox, and nothing is copied or shown. `resolution: deleted` (current_deleted) deletes it here. A newer
+     * local edit made while the push was under way stays: the task only adopts the new version and server copy, and
+     * that edit goes up next with its own times.
+     */
+    private suspend fun applyAuto(row: OutboxEntity, result: JsonObject): Unit = db.withTransaction {
+        val record = result["record"] as? JsonObject
+        val deleted = result["current_deleted"]?.jsonPrimitive?.booleanOrNull == true || result["resolution"]?.jsonPrimitive?.contentOrNull == "deleted"
+        val newer = sync.find(row.entityType, row.entityId)?.let { it.mutationId != row.mutationId } == true
+        when {
+            deleted && record == null -> tombstone(row.entityType, row.entityId)
+            record != null && newer && !deleted -> adoptVersion(row.entityType, row.entityId, record)
+            record != null -> applyRecord(row.entityType, record, force = true)
+        }
+        sync.complete(row.entityType, row.entityId, row.mutationId)
+        sentCompletions.remove(row.mutationId)?.let { db.completions().markSent(it) }
+        if (deleted) {
+            // Nothing more can be sent for a deleted task; a newer local entry would only be dropped by the server.
+            sync.find(row.entityType, row.entityId)?.let { sync.complete(it.entityType, it.entityId, it.mutationId) }
+        } else if (db.completions().unsentCount(row.entityId) > 0 && db.tasks().get(row.entityId)?.deletedUtc == null) {
+            enqueue(EntityType.TASK, row.entityId)
+        }
+        Unit
     }
 
     private suspend fun titleOf(type: String, id: String): String = when (type) {

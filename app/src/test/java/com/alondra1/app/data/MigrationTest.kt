@@ -131,4 +131,18 @@ class MigrationTest {
         assertEquals(0, db.tags().active().size)
         db.close()
     }
+
+    @Test fun version7To8KeepsQueuedChangesAndAddsEditTimes() = runBlocking<Unit> {
+        val name = "migration-7-8.db"
+        helper.createDatabase(name, 7).apply {
+            execSQL("INSERT INTO sync_outbox (seq, entityType, entityId, mutationId, attempted, createdUtc) VALUES (1, 'task', 't1', 'm1', 1, 5)")
+            close()
+        }
+        helper.runMigrationsAndValidate(name, 8, true, *AppDatabase.MIGRATIONS)
+        val db = Room.databaseBuilder(TestSupport.context(), AppDatabase::class.java, name).addMigrations(*AppDatabase.MIGRATIONS).allowMainThreadQueries().build()
+        val row = db.sync().outbox().single()
+        assertEquals("m1", row.mutationId)
+        assertEquals("a queued change keeps its mutation id and gets no invented edit times", null, row.editsJson)
+        db.close()
+    }
 }

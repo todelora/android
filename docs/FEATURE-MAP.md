@@ -211,7 +211,7 @@ Code: `auth/` (`ApiClient`, `SessionStore`, `AccountRepository`, `CloudAccountSe
 
 ## 7. Cloud Sync (`SYNC`)
 
-Code: `data/sync/` (`SyncEngine`, `WireMapper`, `OutboxRecorder`, `ChangeRecorder`, `SyncWorker`), `data/local/SyncEntities.kt`. Tests: `SyncEngineTest`, `WireMapperTest`, `RichNotesTest`.
+Code: `data/sync/` (`SyncEngine`, `WireMapper`, `OutboxRecorder`, `ChangeRecorder`, `SyncWorker`, `AdaptiveSync`, `AdaptivePolicy`, `SyncEvents`, `EditStamps`, `SyncPreferences`), `data/local/SyncEntities.kt`. Tests: `SyncEngineTest`, `WireMapperTest`, `RichNotesTest`, `AdaptivePolicyTest`, `EditStampsTest`, `AdaptiveSyncFlowTest`.
 
 | ID | Atomic feature | Status | Notes |
 | --- | --- | --- | --- |
@@ -224,6 +224,10 @@ Code: `data/sync/` (`SyncEngine`, `WireMapper`, `OutboxRecorder`, `ChangeRecorde
 | SYNC-RUN-04 | WorkManager with a network constraint: after changes, at start, when the network returns | Done | |
 | SYNC-CONF-01 | Conflicts keep both; copy sent in the same run | Done | |
 | SYNC-CONF-02 | Sync issues list (OK to dismiss; Compare for notes) | Done | |
+| SYNC-ADAPT-01 | Adaptive sync: heartbeat at start, resume and the policy's interval in the foreground, `background` when backgrounded; policy obeyed until it expires (interval, debounce or batch, event stream, conflict boost); clock offset from `server_time`; older servers keep the usual schedule | Done | BL-098. `AdaptiveSync`, `AdaptivePolicy`. Tests: `AdaptivePolicyTest`, `AdaptiveSyncFlowTest`. |
+| SYNC-ADAPT-02 | Event stream only in the foreground with `channel: events`: pull on `ready` and `changes`, heartbeat on `policy`, `revoked` stops sync; backoff with jitter; 429/404 fall back to `changes_pending` | Done | `SyncEvents`. |
+| SYNC-ADAPT-03 | Sync timing setting (`sync.preferences`): Adaptive or Real-time, every 5/15/30/60 minutes; hidden on servers without it | Done | `auth/SyncTimingSection.kt`, `SyncPreferences`. |
+| SYNC-CONF-03 | Tasks resolve automatically when the server offers it: `conflict_policy: auto` with stable `edited_at` / `field_edited_at` composed per field in the outbox; server task applied, deletes applied, no copy or prompt; `sync_hint` pulls and boosts | Done | `EditStamps`, Room schema 8. Tests: `EditStampsTest`, `AdaptiveSyncFlowTest`, `MigrationTest`. |
 | SYNC-ERR-01 | Plan ended or offline never deletes local data; `TENANT_NOT_FOUND` turns sync off | Done | |
 | SYNC-ACCT-01 | Data synced with one account is never synced into another: with another account signed in, turning sync on and syncing are refused with a message and nothing is requested or downloaded; the first account resumes | Done | Analytics spec §9.3 MIG-09. `SyncEngine.otherAccount` (`bound_user` vs `user_id`). |
 | SYNC-MIG-01 | Data made without an account, then an account (analytics spec §9.3) | Done (automated) | `SyncEngineTest`: MIG-06/07/08/11 interrupted first sync, plan ended mid-merge, repeat; MIG-09 other account; MIG-13 600 tasks and a later edit; MIG-01/02/04 `enablingMergesBothSides…`, MIG-03 `nothingIsRecordedBeforeSyncIsTurnedOn`, MIG-05 `aConflictKeepsBothVersions`. |

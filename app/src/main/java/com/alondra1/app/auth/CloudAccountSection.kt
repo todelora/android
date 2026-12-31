@@ -131,6 +131,7 @@ fun CloudAccountSection(container: AppContainer) {
                 OutlinedButton(onClick = { cloud.engine.pause(); cloud.onSyncConfigured(false) }) { Text("Pause") }
             }
         }
+        if (session.syncEnabled) SyncTimingSection(cloud)
         if (issues.isNotEmpty()) {
             HorizontalDivider()
             Text("Sync issues", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, top = 12.dp))
