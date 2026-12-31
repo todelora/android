@@ -1,10 +1,11 @@
 name: release
 
 # Two builds from one commit (completion spec v1.1 §8.3, §10):
-#   - every push to main: the dev app (Todelora Dev, application id com.alondra1.app.dev, dev endpoints) as a
-#     debug-signed APK artifact for testers; never published to a store.
+#   - every push to main: the dev app (Todelora Dev, application id com.alondra1.app.dev, dev endpoints) for testers
+#     on the rolling "dev-latest" prerelease; never published to a store.
 #   - tag vX.Y.Z: the prod bundle is built without secrets and checked, then waits for the reviewers of the "prod"
-#     environment. Only the approved job gets the upload key: it signs exactly that bundle (SHA-256 checked first),
+#     environment (handed over as an asset of a temporary draft release, candidate-<run id>: no Actions storage).
+#     Only the approved job gets the upload key: it signs exactly that bundle (SHA-256 checked first),
 #     attaches it to the GitHub release and, when a Play service account is configured, uploads it to the internal
 #     track. Promotion to production in Play stays a manual, reviewed step there. A tag alone publishes nothing.
 on:
@@ -31,6 +32,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true # no GitHub storage (owner decision); public-repo minutes are free
       # The Dev app testers install (Dev-only spec AND-03): release build of the dev flavor (com.alondra1.app.dev, Dev
       # discovery, not debuggable), signed with the stable Dev key so each new APK installs over the last one.
       - name: Dev signing key
@@ -58,21 +61,13 @@ jobs:
           # Links published before the rename (AL1-SPEC-0017) keep working: the same APK under its old name.
           cp out/HeyGenda-dev.apk out/Alondra1-dev.apk
           (cd out && sha256sum Alondra1-dev.apk > Alondra1-dev.apk.sha256)
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: HeyGenda-dev-apk
-          path: out/
-          retention-days: 14
       # Marketing captures (AL1-SPEC-0014 §9): rerun the capture test, since a cached test task writes no files. The prod
       # flavor: the website shows "Todelora" without the DEV badge (the test skips itself in the dev flavor).
       - name: Marketing captures
-        run: ./gradlew testProdDebugUnitTest --tests 'com.alondra1.app.ui.MarketingCaptureTest' --rerun
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: marketing-captures
-          path: app/build/outputs/marketing/
-          retention-days: 30
-          if-no-files-found: error
+        run: |
+          ./gradlew testProdDebugUnitTest --tests 'com.alondra1.app.ui.MarketingCaptureTest' --rerun
+          [ -n "$(ls -A app/build/outputs/marketing 2>/dev/null)" ] || { echo "::error::No marketing captures in app/build/outputs/marketing."; exit 1; }
+          (cd app/build/outputs/marketing && zip -qr "$GITHUB_WORKSPACE/out/marketing-captures.zip" .)
       # Public download (owner decision 2026-11-26): the rolling "dev-latest" prerelease of this public repository, so
       # https://github.com/<owner>/heygenda-android/releases/download/dev-latest/HeyGenda-dev.apk always serves the
       # newest signed Dev APK. Only signed builds are published. Tags v* (prod) are separate and untouched.
@@ -102,11 +97,13 @@ jobs:
           else
             gh release create dev-latest --prerelease --title "Todelora Dev (latest)" --notes "$notes" --verify-tag
           fi
-          gh release upload dev-latest out/HeyGenda-dev.apk out/HeyGenda-dev.apk.sha256 out/Alondra1-dev.apk out/Alondra1-dev.apk.sha256 --clobber
+          gh release upload dev-latest out/HeyGenda-dev.apk out/HeyGenda-dev.apk.sha256 out/Alondra1-dev.apk out/Alondra1-dev.apk.sha256 out/marketing-captures.zip --clobber
 
   prod-bundle:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the draft candidate release that hands the bundle to the approved job
     outputs:
       sha256: ${{ steps.sum.outputs.sha256 }}
     steps:
@@ -118,6 +115,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true # no GitHub storage (owner decision); public-repo minutes are free
       - name: Lint, tests, unsigned prod bundle
         run: chmod +x gradlew && ./gradlew lintProdRelease testProdDebugUnitTest bundleProdRelease
       - name: Only prod endpoints, no debug server
@@ -127,11 +126,23 @@ jobs:
           sha="$(sha256sum app/build/outputs/bundle/prodRelease/app-prod-release.aab | cut -d' ' -f1)"
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
           echo "Unsigned prod bundle SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: HeyGenda-prod-aab-unsigned
-          path: app/build/outputs/bundle/prodRelease/app-prod-release.aab
-          retention-days: 7
+      # No Actions storage (owner decision): the unsigned bundle waits for approval as an asset of a draft release
+      # (visible to maintainers only), deleted by the publish job once it has published.
+      - name: Hand the unsigned bundle over (draft release candidate-<run id>)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          candidate="candidate-$GITHUB_RUN_ID"
+          gh release view "$candidate" >/dev/null 2>&1 \
+            || gh release create "$candidate" --draft --target "$GITHUB_SHA" --title "Candidate ${{ github.ref_name }} (run $GITHUB_RUN_ID, unsigned, temporary)" \
+                 --notes "Unsigned prod bundle waiting for the prod environment's approval. Deleted after publishing."
+          gh release upload "$candidate" app/build/outputs/bundle/prodRelease/app-prod-release.aab --clobber
+          # Candidates of runs that were rejected or failed: deleted after 30 days.
+          cutoff="$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.draft and (.tag_name | startswith(\"candidate-\")) and .created_at < \"$cutoff\") | .tag_name" |
+            while read -r old; do if [ -n "$old" ]; then gh release delete "$old" --yes && echo "Deleted stale $old"; fi; done \
+            || echo "::warning::Could not delete stale candidate releases."
 
   publish:
     needs: prod-bundle
@@ -142,10 +153,11 @@ jobs:
     env:
       PLAY_CONFIGURED: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: HeyGenda-prod-aab-unsigned
-          path: out
+      - name: The unsigned bundle from the draft candidate release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release download "candidate-$GITHUB_RUN_ID" --pattern app-prod-release.aab --dir out
       - name: The approved build, unchanged
         run: test "$(sha256sum out/app-prod-release.aab | cut -d' ' -f1)" = "${{ needs.prod-bundle.outputs.sha256 }}"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -180,3 +192,8 @@ jobs:
           releaseFiles: out/HeyGenda.aab
           track: internal
           status: draft
+      - name: Delete the draft candidate release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release delete "candidate-$GITHUB_RUN_ID" --yes
