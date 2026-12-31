@@ -190,6 +190,66 @@ object WireMapper {
         serverVersion = version, remoteJson = o.toString(),
     )
 
+    /** A Space configuration (contract space-configs-v1). `kind` is set by the server and kept from its copy. */
+    fun spaceConfig(c: com.alondra1.app.data.local.SpaceConfigEntity): JsonObject {
+        val m = base(c.remoteJson)
+        m["id"] = JsonPrimitive(c.id); m["template"] = JsonPrimitive(c.template); m["tagId"] = JsonPrimitive(c.tagId)
+        m.putOrRemove("name", c.name)
+        m["categories"] = runCatching { json.parseToJsonElement(c.categoriesJson) as JsonArray }.getOrNull() ?: JsonArray(emptyList())
+        m["state"] = JsonPrimitive(c.state); m["pinned"] = JsonPrimitive(c.pinned); m["position"] = JsonPrimitive(c.position)
+        m["showProgress"] = JsonPrimitive(c.showProgress)
+        m.putOrRemove("onboardingCompletedUtc", c.onboardingCompletedUtc?.let(::utc))
+        m["createdUtc"] = JsonPrimitive(utc(c.createdUtc)); m["modifiedUtc"] = JsonPrimitive(utc(c.modifiedUtc))
+        return JsonObject(m)
+    }
+
+    fun spaceConfigFrom(o: JsonObject, version: Long): com.alondra1.app.data.local.SpaceConfigEntity = com.alondra1.app.data.local.SpaceConfigEntity(
+        id = o.str("id")!!, template = o.str("template").orEmpty(), kind = o.str("kind"), name = o.str("name"), tagId = o.str("tagId").orEmpty(),
+        categoriesJson = (o["categories"] as? JsonArray)?.toString() ?: "[]",
+        state = o.str("state") ?: "active", pinned = o.bool("pinned"), position = (o["position"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+        showProgress = o.bool("showProgress"), onboardingCompletedUtc = instant(o.str("onboardingCompletedUtc")),
+        createdUtc = instant(o.str("createdUtc")) ?: Instant.now(), modifiedUtc = instant(o.str("modifiedUtc")) ?: Instant.now(),
+        serverVersion = version, remoteJson = o.toString(),
+    )
+
+    /** A Space item (contract space-items-v1). Fields this app does not edit stay as the server sent them. */
+    fun spaceItem(i: com.alondra1.app.data.local.SpaceItemEntity): JsonObject {
+        val m = base(i.remoteJson)
+        m["id"] = JsonPrimitive(i.id); m["spaceId"] = JsonPrimitive(i.spaceId); m["itemType"] = JsonPrimitive(i.itemType)
+        m["title"] = JsonPrimitive(i.title)
+        m.putOrRemove("body", i.body); m.putOrRemove("parentId", i.parentId); m.putOrRemove("categoryKey", i.categoryKey)
+        m["taskIds"] = runCatching { json.parseToJsonElement(i.taskIdsJson) as JsonArray }.getOrNull() ?: JsonArray(emptyList())
+        if (i.periodYear != null) m["period"] = buildJsonObject {
+            put("year", i.periodYear); i.periodQuarter?.let { put("quarter", it) }; i.periodMonth?.let { put("month", it) }
+        } else m.remove("period")
+        m.putOrRemove("date", i.date); m.putOrRemove("achievedUtc", i.achievedUtc?.let(::utc)); m.putOrRemove("unit", i.unit)
+        if (i.target != null) m["target"] = JsonPrimitive(i.target) else m.remove("target")
+        if (i.value != null) m["value"] = JsonPrimitive(i.value) else m.remove("value")
+        m["trackConsistency"] = JsonPrimitive(i.trackConsistency)
+        m.putOrRemove("carriedFromId", i.carriedFromId)
+        m["source"] = buildJsonObject { put("kind", i.sourceKind); i.sourceRef?.let { put("ref", it) } }
+        m["createdUtc"] = JsonPrimitive(utc(i.createdUtc)); m["modifiedUtc"] = JsonPrimitive(utc(i.modifiedUtc))
+        return JsonObject(m)
+    }
+
+    fun spaceItemFrom(o: JsonObject, version: Long): com.alondra1.app.data.local.SpaceItemEntity {
+        val period = o["period"] as? JsonObject
+        val source = o["source"] as? JsonObject
+        return com.alondra1.app.data.local.SpaceItemEntity(
+            id = o.str("id")!!, spaceId = o.str("spaceId").orEmpty(), itemType = o.str("itemType").orEmpty(), title = o.str("title").orEmpty(),
+            body = o.str("body"), parentId = o.str("parentId"), taskIdsJson = (o["taskIds"] as? JsonArray)?.toString() ?: "[]",
+            categoryKey = o.str("categoryKey"),
+            periodYear = (period?.get("year") as? JsonPrimitive)?.intOrNull, periodQuarter = (period?.get("quarter") as? JsonPrimitive)?.intOrNull,
+            periodMonth = (period?.get("month") as? JsonPrimitive)?.intOrNull,
+            date = o.str("date"), achievedUtc = instant(o.str("achievedUtc")), unit = o.str("unit"),
+            target = (o["target"] as? JsonPrimitive)?.doubleOrNull, value = (o["value"] as? JsonPrimitive)?.doubleOrNull,
+            trackConsistency = o.bool("trackConsistency"), carriedFromId = o.str("carriedFromId"),
+            sourceKind = source?.str("kind") ?: "manual", sourceRef = source?.str("ref"),
+            createdUtc = instant(o.str("createdUtc")) ?: Instant.now(), modifiedUtc = instant(o.str("modifiedUtc")) ?: Instant.now(),
+            serverVersion = version, remoteJson = o.toString(),
+        )
+    }
+
     fun event(e: EventEntity): JsonObject = buildJsonObject {
         put("id", e.id); put("title", e.title); put("description", e.description); put("allDay", e.allDay)
         if (e.allDay) {

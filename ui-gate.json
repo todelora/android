@@ -11,7 +11,7 @@
     {"name": "gate tool tests", "command": ["python", "-I", "tools/test_quality_gate.py"]},
     {"name": "design lint fixtures", "command": ["python", "-I", "tools/test_design_lint.py"]},
     {"name": "design tokens, literals and contrast", "command": ["python", "-I", "tools/design_lint.py"]},
-    {"name": "Android lint and JVM tests (incl. UI gate screens: 3 devices x 8 screens x 2 themes, accessibility, layout)",
+    {"name": "Android lint and JVM tests (incl. UI gate screens: 3 devices x 11 screens x 2 themes, accessibility, layout)",
      "command": ["./gradlew", "lintProdDebug", "testProdDebugUnitTest", "-q"]}
   ],
   "ciOnly": [

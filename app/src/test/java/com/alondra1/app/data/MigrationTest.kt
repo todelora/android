@@ -145,4 +145,20 @@ class MigrationTest {
         assertEquals("a queued change keeps its mutation id and gets no invented edit times", null, row.editsJson)
         db.close()
     }
+
+    @Test fun version8To9AddsSpaceTablesAndKeepsData() = runBlocking<Unit> {
+        val name = "migration-8-9.db"
+        helper.createDatabase(name, 8).apply {
+            execSQL("INSERT INTO task_lists (id, name, color, position, isDefault, createdUtc, modifiedUtc, deletedUtc, remoteJson, serverVersion, groupId) VALUES ('l1', 'Tasks', NULL, 0, 1, 1, 1, NULL, NULL, NULL, NULL)")
+            execSQL("INSERT INTO tags (id, name, nameKey, color, createdUtc, modifiedUtc, deletedUtc, serverVersion, remoteJson) VALUES ('t1', 'Home', 'home', NULL, 1, 1, NULL, 3, NULL)")
+            close()
+        }
+        helper.runMigrationsAndValidate(name, 9, true, *AppDatabase.MIGRATIONS)
+        val db = Room.databaseBuilder(TestSupport.context(), AppDatabase::class.java, name).addMigrations(*AppDatabase.MIGRATIONS).allowMainThreadQueries().build()
+        assertEquals("Tasks", db.taskLists().get("l1")!!.name)
+        assertEquals("Home", db.tags().get("t1")!!.name)
+        assertEquals(0, db.spaces().configs().size)
+        assertEquals(0, db.spaces().items().size)
+        db.close()
+    }
 }

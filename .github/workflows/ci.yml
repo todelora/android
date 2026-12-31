@@ -84,7 +84,7 @@ jobs:
           python3 -I scripts/legacy_brand_scan.py --self-test
           python3 -I scripts/legacy_brand_scan.py
 
-  # Visual comparison of the UI gate screens (3 devices x 8 screens x 2 themes) against the reviewed baselines in
+  # Visual comparison of the UI gate screens (3 devices x 11 screens x 2 themes) against the reviewed baselines in
   # app/src/test/ui-baselines, drawn by Robolectric on this fixed runner image.
   ui-visual:
     needs: [detect, ui-gate]

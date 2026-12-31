@@ -19,6 +19,7 @@ A complete, structured list of what the Android app does: high-level **capabilit
 | 3 | [Notes](#3-notes-note) | Removed from the app (Todo-first desktop spec §8); note data still syncs | `features/notes`, `data/repository/NotesRepository.kt`, `NoteAssets.kt`, `domain/NoteMerge.kt` |
 | 4 | [Calendar](#4-calendar-cal) | Month and agenda views, events, task dates, meeting notes | `features/calendar`, `data/repository/CalendarRepository.kt`, `domain/EventRules.kt` |
 | 4b | [Tags](#4b-tags-tag) | One tag across tasks, notes and events; picker, filters, Settings → Tags, sync | `features/tags`, `data/repository/TagRepository.kt`, `domain/TagRules.kt` |
+| 4c | [Todelora Spaces](#4c-todelora-spaces-spc) | Fourth tab; the six free Spaces as dashboards over the same tasks; membership by tag; sync | `features/spaces`, `data/repository/SpaceRepository.kt`, `domain/Spaces.kt` |
 | 5 | [Reminders and notifications](#5-reminders-and-notifications-rem) | Channels, scheduling, permission, privacy | `data/notifications` |
 | 6 | [Todelora account and cloud](#6-heygenda-account-and-cloud-cloud) | Sign-in, plan, devices | `auth/` |
 | 7 | [Cloud Sync](#7-cloud-sync-sync) | Enable and merge, outbox, push and pull, conflicts, pictures, worker | `data/sync/` |
@@ -33,7 +34,7 @@ Code: `navigation/AppNavigation.kt` (`Routes`, `AppNavHost`, `LocalOpenNoteConfl
 
 | ID | Atomic feature | Status | Notes |
 | --- | --- | --- | --- |
-| SHELL-NAV-01 | Three tabs: My Day, Planned, Lists (compact bottom bar, hidden with the keyboard); the calendar is Planned's Calendar view. No standalone Notes or Mail (Todo-first desktop spec §8) | Done | Earlier tab choices (To-do, Calendar, Notes) are migrated; Notes opens My Day. `AppFlowsTest.bottomNavigationHasTheThreeDestinationsInOrder`. |
+| SHELL-NAV-01 | Four tabs: My Day, Planned, Lists, Spaces (compact bottom bar, hidden with the keyboard); the calendar is Planned's Calendar view. No standalone Notes or Mail (Todo-first desktop spec §8) | Done | Earlier tab choices (To-do, Calendar, Notes) are migrated; Notes opens My Day. Spaces: BL-091. `AppFlowsTest.bottomNavigationHasTheFourDestinationsInOrder`. |
 | SHELL-NAV-02 | Bottom bar on phones, navigation rail from 600 dp, list/detail panes from 840 dp | Done | |
 | SHELL-NAV-03 | Deep links `alondra1://task|note|event/{id}` | Done | |
 | SHELL-ONB-01 | First run: welcome, optionally start with example tasks | Done | `features/onboarding/WelcomeScreen.kt`. |
@@ -177,6 +178,27 @@ FEATURES_EXTENSION Part B §2. Code: `domain/TagRules.kt`, `data/local/TagEntiti
 | TAG-05 | Show items: everything with a tag across To-do, Notes and Calendar; Windows mail with the tag is counted | Done | Mail stays on the Windows PC. |
 | TAG-06 | Sync: tags after the items they label, links last; a duplicate name made offline merges into the cloud's tag without a sync issue | Done | Deleting a tag sends only the tag (the cloud deletes its links). |
 
+### 4c. Todelora Spaces (`SPC`)
+
+BL-091; backend ADR 0010, runbook `todelora-spaces.md`, feature map §5e. Code: `domain/Spaces.kt` (templates, dashboards), `data/local/SpaceEntities.kt` (schema 9), `data/repository/SpaceRepository.kt`, `features/spaces/`; sync kinds `space_config` and `space_item` in `data/sync/SyncEngine.kt`. Catalogue: `app/src/main/resources/spaces/space-templates-v1.json`, an unchanged copy of the contract fixture. Contract mirrors in test resources: `space-templates-v1/`, `schemas/space-configs-v1.schema.json`, `schemas/space-items-v1.schema.json`. Tests: `SpacesTest`, `SpacesSyncTest`, `MigrationTest` (8 → 9), `AppFlowsTest.enableASpaceSeeThePosterAndAddATask`, `UiGate*Test` (spaces, space-home, space-year, space-poster).
+
+| ID | Atomic feature | Status | Notes |
+| --- | --- | --- | --- |
+| SPC-NAV-01 | Spaces is the fourth tab; it lists the enabled Spaces (pinned first, by position) and the free Spaces to enable. On the navigation rail, pinned Spaces follow the four tabs; My Day stays first | Done | Premium Spaces are not shown; nothing is gated. |
+| SPC-CAT-01 | The six free templates (My Life, My Year, Goals, Home, Health, Family) from the bundled fixture; names, descriptions, poster slogans and category keys are string resources | Done | Works offline. `SpacesTest.everyTemplateNameAndCategoryKeyIsLocalizable`. |
+| SPC-CFG-01 | Enable: find or create the tag (a numbered one when another Space maps it), then `space_config` `sp_<template>`; both go up in one push, tag first | Done | `SpacesSyncTest.enablingASpaceSendsItsTagAndConfigurationInOnePushAfterTheTask`. |
+| SPC-CFG-02 | `ALREADY_EXISTS` (enabled on another device): adopt the cloud's copy and move task links (and category links by key) to its tags | Done | Also when bootstrap brings the same Space. |
+| SPC-CFG-03 | Turn off = `state: archived`, `pinned: false`; delete is separate (items go, tags, links and tasks stay); enabling again revives the same id | Done | A conflict over a Space the cloud deleted is re-sent as a create (revive). |
+| SPC-CFG-04 | A Space's tag or category tag can't be deleted here; `TAG_IN_USE` from the cloud brings the tag and its links back with a sync issue | Done | Renaming is fine. |
+| SPC-MEM-01 | Add a task in a Space = task + tag link (+ category tag link); remove = link `removed: true`; add an existing task; never a copy | Done | Tasks stay in My Day and Planned. |
+| SPC-DASH-01 | Dashboards from canonical tasks, each task id once: open, done, overdue (not in My Life), optional progress (`showProgress`), coming up, recurring, by category; no streaks, scores or advice | Done | Each Space has its own sections, icon and accent; light and dark. |
+| SPC-ITEM-01 | Items: goals with milestones (Goals), plans and reflections (My Year), memories (My Life), plans (Family); routines show for Home and Health; `taskIds` not on this device are skipped | Done | The template decides the types (Health: routines only). |
+| SPC-YEAR-01 | My Year: year selector, twelve-month chart (each month read out as text), plans, reflections; carry-over creates new items with `carriedFromId` only after the person approves them | Done | Last year's items stay as history. |
+| SPC-POST-01 | First-open poster (one slogan) once per Space; dismissing sets `onboardingCompletedUtc` (synced) | Done | |
+| SPC-PRIV-01 | Health is sensitive: reminders of its tasks show "Todelora reminder" only; its tasks are not offered in other Spaces' pickers; no analytics events for Spaces | Done | Plan for me sends only what the person types. |
+| SPC-GAP-01 | Routine items (marking a recurring task), metrics and measurements, email/import/assistant item sources, custom names | Gap | Later (BL-092, BL-095). |
+| SPC-GAP-02 | Private Spaces | Gap | BL-094. |
+
 ## 5. Reminders and notifications (`REM`)
 
 Code: `data/notifications/` (`Notifications.kt`, `WorkManagerReminderScheduler.kt`, `TimeChangeReceiver.kt`). Tests: `RepositoriesTest`, `TaskRulesTest`.
@@ -267,7 +289,7 @@ Code: `features/settings/SettingsScreen.kt`, `data/settings/SettingsRepository.k
 
 | Store | Where | Notes |
 | --- | --- | --- |
-| Room `alondra1.db` | app private storage | Version 4. Migrations: 1→2 sync tables, 2→3 rich notes (+ FTS4), 3→4 `sync_issues.copyId`. |
+| Room `alondra1.db` | app private storage | Version 9. Migrations: 1→2 sync tables, 2→3 rich notes (+ FTS4), 3→4 `sync_issues.copyId`, 4→5 task parity, 5→6 attachments, 6→7 tags, 7→8 outbox edit times (BL-098), 8→9 Todelora Spaces. |
 | Note pictures | `files/notes-assets/<ab>/<sha256>` | Content-addressed. |
 | Settings | DataStore | |
 | Session tokens | EncryptedSharedPreferences | Excluded from device transfer. |

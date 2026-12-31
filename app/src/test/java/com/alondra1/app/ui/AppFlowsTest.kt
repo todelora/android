@@ -26,6 +26,7 @@ import com.alondra1.app.TestApp
 import com.alondra1.app.data.settings.ThemeMode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -62,17 +63,45 @@ class AppFlowsTest {
     }
 
     /**
-     * Android UI spec §4, §14: exactly My Day, Planned, Lists, in that order; no To-do, Important or Calendar tab, and no
-     * standalone Notes or Mail (Todo-first desktop spec §8).
+     * Android UI spec §4, §14: exactly My Day, Planned, Lists and Spaces (BL-091), in that order; no To-do, Important or
+     * Calendar tab, and no standalone Notes or Mail (Todo-first desktop spec §8).
      */
-    @Test fun bottomNavigationHasTheThreeDestinationsInOrder() {
+    @Test fun bottomNavigationHasTheFourDestinationsInOrder() {
         waitFor("bottomNav")
         val tabs = rule.onAllNodes(hasTestTag("bottomNav")).fetchSemanticsNodes().single()
         val labels = rule.onAllNodes(androidx.compose.ui.test.hasAnyAncestor(hasTestTag("bottomNav")) and androidx.compose.ui.test.hasClickAction())
             .fetchSemanticsNodes().map { it.config[androidx.compose.ui.semantics.SemanticsProperties.TestTag] }
-        assertEquals(listOf("tab:My Day", "tab:Planned", "tab:Lists"), labels)
+        assertEquals(listOf("tab:My Day", "tab:Planned", "tab:Lists", "tab:Spaces"), labels)
         assertTrue(tabs.size.height > 0)
         listOf("tab:To-do", "tab:Important", "tab:Calendar", "tab:Notes", "tab:Mail").forEach { assertTrue(rule.onAllNodes(hasTestTag(it)).fetchSemanticsNodes().isEmpty()) }
+    }
+
+    /**
+     * BL-091: enable Home from the Spaces tab, see its first-open poster once, add a task in the Space; it is one task
+     * that also shows in Planned, and the poster stays dismissed.
+     */
+    @Test fun enableASpaceSeeThePosterAndAddATask() {
+        waitFor("tab:Spaces"); rule.onNodeWithTag("tab:Spaces").performClick()
+        waitFor("enable:home"); rule.onNodeWithTag("enable:home").performClick()
+        waitFor("space:home"); rule.onNodeWithTag("space:home").performClick()
+        waitFor("spacePoster")
+        assertTrue(rule.onAllNodes(hasText("Make home feel like home.")).fetchSemanticsNodes().isNotEmpty())
+        rule.onNodeWithTag("posterStart").performClick()
+        waitFor("spaceEmpty")
+        rule.onNodeWithTag("spaceComposer").performTextInput("Service the boiler")
+        rule.onNodeWithTag("spaceAdd").performClick()
+        waitFor("spaceTask:Service the boiler")
+        runBlocking {
+            assertEquals(1, container.db.tasks().all().count { it.title == "Service the boiler" })
+            assertNotNull(container.spaces.config("sp_home")!!.onboardingCompletedUtc)
+        }
+        // Out of the Space again: the task stays, the link is unassigned.
+        rule.onNodeWithTag("removeFromSpace:Service the boiler").performClick()
+        waitFor("spaceEmpty")
+        runBlocking { assertEquals(1, container.db.tasks().all().count { it.title == "Service the boiler" && it.deletedUtc == null }) }
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitFor("space:home")
+        rule.onNodeWithTag("tab:My Day").performClick() // the next test starts on the last tab
     }
 
     @Test fun importantIsInListsAndTheCalendarInPlanned() {
