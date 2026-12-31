@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Spa
@@ -65,6 +66,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,6 +117,9 @@ import java.util.Locale
 
 // ------------------------------------------------------------------------------------------- identity
 
+/** Each Space's icon; a Private Space (BL-094) shows a lock, whatever its template. */
+fun spaceIcon(config: SpaceConfigEntity): ImageVector = if (SpaceTemplates.isPrivate(config)) Icons.Outlined.Lock else spaceIcon(config.template)
+
 /** Each Space's own icon. */
 fun spaceIcon(template: String): ImageVector = when (template) {
     "my_life" -> Icons.Outlined.Spa
@@ -117,6 +128,7 @@ fun spaceIcon(template: String): ImageVector = when (template) {
     "home" -> Icons.Outlined.Home
     "health" -> Icons.Outlined.FavoriteBorder
     "family" -> Icons.Outlined.Groups
+    "todelora" -> Icons.Outlined.Lock
     else -> Icons.Outlined.Dashboard
 }
 
@@ -138,7 +150,8 @@ fun spaceAccent(template: String): Color {
 @Composable
 fun templateName(template: String): String = stringResource(when (template) {
     "my_life" -> R.string.space_name_my_life; "my_year" -> R.string.space_name_my_year; "goals" -> R.string.space_name_goals
-    "home" -> R.string.space_name_home; "health" -> R.string.space_name_health; else -> R.string.space_name_family
+    "home" -> R.string.space_name_home; "health" -> R.string.space_name_health; "family" -> R.string.space_name_family
+    "todelora" -> R.string.space_name_todelora; else -> R.string.space_name_other
 })
 
 @Composable
@@ -147,7 +160,8 @@ fun spaceName(config: SpaceConfigEntity): String = config.name ?: templateName(c
 @Composable
 private fun templateAbout(template: String): String = stringResource(when (template) {
     "my_life" -> R.string.space_about_my_life; "my_year" -> R.string.space_about_my_year; "goals" -> R.string.space_about_goals
-    "home" -> R.string.space_about_home; "health" -> R.string.space_about_health; else -> R.string.space_about_family
+    "home" -> R.string.space_about_home; "health" -> R.string.space_about_health; "family" -> R.string.space_about_family
+    "todelora" -> R.string.space_about_todelora; else -> R.string.space_about_private
 })
 
 @Composable
@@ -171,16 +185,19 @@ fun categoryName(key: String): String {
         "personal_wishes" -> R.string.space_category_personal_wishes; "travel" -> R.string.space_category_travel
         "health" -> R.string.space_category_health; "family" -> R.string.space_category_family; "career" -> R.string.space_category_career
         "home_finance" -> R.string.space_category_home_finance
+        "product_development" -> R.string.space_category_product_development; "production_readiness" -> R.string.space_category_production_readiness
+        "marketing_research" -> R.string.space_category_marketing_research; "commercial_readiness" -> R.string.space_category_commercial_readiness
+        "security_infrastructure" -> R.string.space_category_security_infrastructure
         else -> null
     }
     return res?.let { stringResource(it) } ?: key.removePrefix("custom_").replace('_', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) }
 }
 
 @Composable
-private fun SpaceBadge(template: String, size: Int = 40) {
+private fun SpaceBadge(template: String, size: Int = 40, icon: ImageVector = spaceIcon(template)) {
     val accent = spaceAccent(template)
     Surface(shape = CircleShape, color = accent.copy(alpha = 0.16f), modifier = Modifier.size(size.dp)) {
-        Box(contentAlignment = Alignment.Center) { Icon(spaceIcon(template), contentDescription = null, tint = accent, modifier = Modifier.size((size * 0.55f).dp)) }
+        Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size((size * 0.55f).dp)) }
     }
 }
 
@@ -209,6 +226,11 @@ fun SpacesScreen(vm: SpacesViewModel, onOpen: (String) -> Unit, onSearch: () -> 
                 item { SectionLabel("Your Spaces") }
                 items(enabled, key = { it.id }) { config -> EnabledRow(config, state.dashboard(config)) { onOpen(config.id) } }
             }
+            // An archived Private Space (BL-094) is never in the catalogue below: it comes back from here.
+            if (state.archivedPrivate.isNotEmpty()) {
+                item { SectionLabel("Archived") }
+                items(state.archivedPrivate, key = { "archived-" + it.id }) { config -> ArchivedRow(config) { vm.restore(config.id) } }
+            }
             if (available.isNotEmpty()) {
                 item { SectionLabel(if (enabled.isEmpty()) "Free Spaces" else "Add a Space") }
                 items(available, key = { "add-" + it.id }) { t ->
@@ -231,13 +253,31 @@ private fun EnabledRow(config: SpaceConfigEntity, dashboard: SpaceDashboard, onC
     Surface(shape = Radius.control, color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick).testTag("space:${config.template}")) {
         Row(Modifier.padding(horizontal = Space.l, vertical = Space.m), verticalAlignment = Alignment.CenterVertically) {
-            SpaceBadge(config.template)
+            SpaceBadge(config.template, icon = spaceIcon(config))
             Spacer(Modifier.width(Space.l))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (SpaceTemplates.isPrivate(config)) "Private · $summary" else summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (config.pinned) Icon(Icons.Outlined.PushPin, contentDescription = "Pinned", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/** An archived Private Space with its name and a way back. */
+@Composable
+private fun ArchivedRow(config: SpaceConfigEntity, onRestore: () -> Unit) {
+    val name = spaceName(config)
+    Surface(shape = Radius.control, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().testTag("archived:${config.id}")) {
+        Row(Modifier.padding(start = Space.l, end = Space.s, top = Space.m, bottom = Space.m), verticalAlignment = Alignment.CenterVertically) {
+            SpaceBadge(config.template, icon = spaceIcon(config))
+            Spacer(Modifier.width(Space.l))
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Private · archived", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = onRestore, modifier = Modifier.heightIn(min = Space.touch).testTag("restore:${config.id}")
+                .semantics { contentDescription = "Restore $name" }) { Text("Restore") }
         }
     }
 }
@@ -283,36 +323,47 @@ fun SpaceDashboardScreen(vm: SpacesViewModel, spaceId: String, onBack: () -> Uni
     if (config == null) {
         Column(Modifier.fillMaxSize()) {
             AppHeader(title = "Space", icon = Icons.Outlined.Dashboard, onBack = onBack)
-            Text("This Space is not enabled. It may have been turned off on another device.", modifier = Modifier.padding(Space.screen),
+            Text("This Space is not enabled. It may have been turned off or archived on another device.", modifier = Modifier.padding(Space.screen),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
-    val template = SpaceTemplates.byId(config.template) ?: return
-    if (config.onboardingCompletedUtc == null) {
+    val template = SpaceTemplates.forConfig(config) ?: return
+    // A Private Space (BL-094) has no first-open poster: its compact header is all there is.
+    if (config.onboardingCompletedUtc == null && !template.private) {
         Poster(template) { vm.completeOnboarding(config.id) }
         return
     }
     val dashboard = remember(state) { state.dashboard(config) }
     val name = spaceName(config)
     var confirmDelete by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     var addExisting by remember { mutableStateOf(false) }
+    val export = rememberExport(vm, config.id, name)
     var newItem by remember { mutableStateOf<NewItem?>(null) }
     var carry by remember { mutableStateOf<Pair<Int, List<SpaceItemView>>?>(null) }
     var year by rememberSaveable { mutableStateOf(SpaceRules.currentYear(state.today)) }
     val pinned = state.ordered.filter { it.pinned }
     val menu = buildList {
-        add(MenuAction("Show progress", checked = config.showProgress) { vm.setShowProgress(config.id, !config.showProgress) })
-        add(MenuAction(if (config.pinned) "Unpin from navigation" else "Pin to navigation") { vm.setPinned(config.id, !config.pinned) })
-        if (config.pinned && pinned.firstOrNull()?.id != config.id) add(MenuAction("Move up") { vm.move(config.id, -1) })
-        if (config.pinned && pinned.lastOrNull()?.id != config.id) add(MenuAction("Move down") { vm.move(config.id, 1) })
-        add(MenuAction("Turn off this Space") { vm.archive(config.id); onBack() })
+        // A Private Space of a template this version does not know is read-only here: export and delete only.
+        if (!template.readOnly) {
+            add(MenuAction("Show progress", checked = config.showProgress) { vm.setShowProgress(config.id, !config.showProgress) })
+            add(MenuAction(if (config.pinned) "Unpin from navigation" else "Pin to navigation") { vm.setPinned(config.id, !config.pinned) })
+            if (config.pinned && pinned.firstOrNull()?.id != config.id) add(MenuAction("Move up") { vm.move(config.id, -1) })
+            if (config.pinned && pinned.lastOrNull()?.id != config.id) add(MenuAction("Move down") { vm.move(config.id, 1) })
+        }
+        if (template.private) {
+            // Owner controls of a Private Space: rename, archive, export, delete. Never a new one, never another template.
+            if (!template.readOnly) add(MenuAction("Rename…") { renaming = true })
+            add(MenuAction("Export…") { export() })
+            if (!template.readOnly) add(MenuAction("Archive") { vm.archive(config.id); onBack() })
+        } else add(MenuAction("Turn off this Space") { vm.archive(config.id); onBack() })
         add(MenuAction("Delete Space…", destructive = true) { confirmDelete = true })
     }
 
     Column(Modifier.fillMaxSize()) {
-        AppHeader(title = name, icon = spaceIcon(config.template), onBack = onBack, menu = menu,
-            subtitle = if (config.template == "my_year") null else templateAbout(config.template))
+        AppHeader(title = name, icon = spaceIcon(config), onBack = onBack, menu = menu,
+            subtitle = if (config.template == "my_year") null else if (template.readOnly) "Private · read-only on this device" else templateAbout(config.template))
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("spaceDashboard"),
             contentPadding = PaddingValues(start = Space.screen, end = Space.screen, bottom = Space.l), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             item { Summary(config, dashboard) }
@@ -344,13 +395,13 @@ fun SpaceDashboardScreen(vm: SpacesViewModel, spaceId: String, onBack: () -> Uni
             val upcoming = if (config.template == "my_year") emptyList() else dashboard.upcoming
             if (upcoming.isNotEmpty()) {
                 item { SectionLabel(upcomingLabel(config.template), trailing = upcoming.size.toString()) }
-                items(upcoming, key = { "up-" + it.id }) { TaskRow(it, config, state.today, vm, onOpenTask) }
+                items(upcoming, key = { "up-" + it.id }) { TaskRow(it, config, state.today, vm, onOpenTask, template.readOnly) }
             }
             val recurring = if (config.template == "home" || config.template == "health")
                 dashboard.open.filter { it.recurrenceJson != null && it !in upcoming } else emptyList()
             if (recurring.isNotEmpty()) {
                 item { SectionLabel(if (config.template == "home") "Recurring chores" else "Routines", trailing = recurring.size.toString()) }
-                items(recurring, key = { "rec-" + it.id }) { TaskRow(it, config, state.today, vm, onOpenTask) }
+                items(recurring, key = { "rec-" + it.id }) { TaskRow(it, config, state.today, vm, onOpenTask, template.readOnly) }
             }
             val rest = dashboard.open.filter { it !in upcoming && it !in recurring }
             if (dashboard.categories.isNotEmpty()) {
@@ -362,26 +413,30 @@ fun SpaceDashboardScreen(vm: SpacesViewModel, spaceId: String, onBack: () -> Uni
             if (rest.isNotEmpty() || dashboard.open.isEmpty()) item {
                 SectionLabel(if (rest.size == dashboard.open.size) tasksLabel(config.template) else "More", trailing = rest.size.takeIf { it > 0 }?.toString())
             }
-            if (dashboard.open.isEmpty()) item { EmptyTasks(config.template) }
-            items(rest, key = { "open-" + it.id }) { TaskRow(it, config, state.today, vm, onOpenTask) }
+            if (dashboard.open.isEmpty()) item { EmptyTasks(config, template.readOnly) }
+            items(rest, key = { "open-" + it.id }) { TaskRow(it, config, state.today, vm, onOpenTask, template.readOnly) }
             if (dashboard.done > 0) item {
                 Text(doneLabel(config.template, dashboard.done), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.s))
             }
-            item {
+            if (!template.readOnly) item {
                 TextButton(onClick = { addExisting = true }, modifier = Modifier.heightIn(min = Space.touch).testTag("addExisting")) { Text("Add an existing task") }
             }
         }
-        Composer(template) { title, key, label -> vm.addTask(config.id, title, key, label) }
+        if (!template.readOnly) Composer(template) { title, key, label -> vm.addTask(config.id, title, key, label) }
     }
 
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         title = { Text("Delete $name?") },
-        text = { Text("Its goals, plans and reflections are deleted. Your tasks and tags stay; to keep everything, turn the Space off instead.") },
+        text = {
+            Text(if (template.private) "Deleting a Private Space is final: it can't be restored or reissued. Your tasks and tags stay. To keep it, archive or export it instead."
+                else "Its goals, plans and reflections are deleted. Your tasks and tags stay; to keep everything, turn the Space off instead.")
+        },
         confirmButton = { TextButton(onClick = { confirmDelete = false; vm.delete(config.id); onBack() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
     )
+    if (renaming) RenameDialog(name, onDismiss = { renaming = false }) { vm.rename(config.id, it); renaming = false }
     if (addExisting) ExistingTaskDialog(state.tasks, dashboard, state, config, onPick = { vm.addExisting(config.id, it); addExisting = false }) { addExisting = false }
     newItem?.let { draft -> NewItemDialog(draft, onDismiss = { newItem = null }) { title, body ->
         vm.addItem(config.id, draft.type, title, body, draft.year, draft.month, draft.parentId); newItem = null
@@ -599,8 +654,8 @@ private fun ItemRow(view: SpaceItemView, vm: SpacesViewModel) {
 }
 
 @Composable
-private fun TaskRow(task: TaskEntity, config: SpaceConfigEntity, today: java.time.LocalDate, vm: SpacesViewModel, onOpenTask: (String) -> Unit) {
-    val pressureFree = SpaceTemplates.byId(config.template)?.pressureFree == true
+private fun TaskRow(task: TaskEntity, config: SpaceConfigEntity, today: java.time.LocalDate, vm: SpacesViewModel, onOpenTask: (String) -> Unit, readOnly: Boolean = false) {
+    val pressureFree = SpaceTemplates.forConfig(config)?.pressureFree == true
     val meta = CardMeta(
         due = task.dueDate?.let { Format.relativeDate(it, today) },
         // Pressure-free Spaces never mark anything overdue.
@@ -613,21 +668,21 @@ private fun TaskRow(task: TaskEntity, config: SpaceConfigEntity, today: java.tim
                 onToggleComplete = { vm.toggleComplete(task) }, onToggleImportant = { vm.toggleImportant(task) },
                 modifier = Modifier.testTag("spaceTask:${task.title}"))
         }
-        IconButton(onClick = { vm.removeTask(config.id, task.id) }, modifier = Modifier.testTag("removeFromSpace:${task.title}")) {
+        if (!readOnly) IconButton(onClick = { vm.removeTask(config.id, task.id) }, modifier = Modifier.testTag("removeFromSpace:${task.title}")) {
             Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = "Remove ${task.title} from this Space", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun EmptyTasks(template: String) {
+private fun EmptyTasks(config: SpaceConfigEntity, readOnly: Boolean) {
     Surface(shape = Radius.card, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().testTag("spaceEmpty")) {
         Row(Modifier.padding(Space.card), verticalAlignment = Alignment.CenterVertically) {
-            SpaceBadge(template, 36)
+            SpaceBadge(config.template, 36, spaceIcon(config))
             Spacer(Modifier.width(Space.m))
             Column {
                 Text("Nothing here yet", style = MaterialTheme.typography.titleSmall)
-                Text("Add a task below. With a date it also shows in Planned.", style = MaterialTheme.typography.bodyMedium,
+                Text(if (readOnly) "Its tasks show here when they reach this device." else "Add a task below. With a date it also shows in Planned.", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -734,6 +789,44 @@ private fun Poster(template: SpaceTemplate, onStart: () -> Unit) {
             Spacer(Modifier.height(Space.l))
         }
     }
+}
+
+/** Renames a Private Space (1–64 characters; empty keeps the template's name). */
+@Composable
+private fun RenameDialog(current: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename Space") },
+        text = {
+            OutlinedTextField(value = text, onValueChange = { text = it.take(64) }, singleLine = true, label = { Text("Name") },
+                modifier = Modifier.fillMaxWidth().testTag("spaceName"))
+        },
+        confirmButton = { TextButton(onClick = { onSave(text) }, enabled = text.isNotBlank(), modifier = Modifier.testTag("saveSpaceName")) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * Export of a Space (BL-094): the person picks where the JSON file goes (system file picker), and only that file is
+ * written. There is no share sheet: Private Space content never goes to other apps by itself.
+ */
+@Composable
+private fun rememberExport(vm: SpacesViewModel, spaceId: String, name: String): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = vm.export(spaceId) ?: return@launch
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
+            }
+            vm.exported(ok)
+        }
+    }
+    val fileName = name.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "Space" } + ".json"
+    return { launcher.launch(fileName) }
 }
 
 /** A Space on the navigation rail (wide screens): pinned Spaces follow the four destinations, in their order. */

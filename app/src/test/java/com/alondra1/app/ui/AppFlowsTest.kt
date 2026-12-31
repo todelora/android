@@ -25,6 +25,7 @@ import com.alondra1.app.MainActivity
 import com.alondra1.app.TestApp
 import com.alondra1.app.data.settings.ThemeMode
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -102,6 +103,44 @@ class AppFlowsTest {
         rule.onNodeWithContentDescription("Back").performClick()
         waitFor("space:home")
         rule.onNodeWithTag("tab:My Day").performClick() // the next test starts on the last tab
+    }
+
+    /**
+     * BL-094: a Private Space provisioned by the cloud shows with its name and no poster, is never offered for enabling,
+     * takes tasks like any Space, and comes back from Archived (it is not in the catalogue).
+     */
+    @Test fun aPrivateSpaceShowsItsNameArchivesAndRestores() {
+        val id = "spp_0123456789abcdef0123456789abcdef"
+        runBlocking {
+            val tag = container.tags.create("Todelora")
+            container.db.spaces().putConfig(com.alondra1.app.data.sync.WireMapper.spaceConfigFrom(com.alondra1.app.data.sync.WireMapper.json.parseToJsonElement(
+                """{"id":"$id","template":"todelora","kind":"private","name":"Launch","tagId":"${tag.id}","categories":[],"state":"active","pinned":true,""" +
+                    """"position":1,"showProgress":false,"createdUtc":"2026-12-31T10:00:00Z","modifiedUtc":"2026-12-31T10:00:00Z"}""").jsonObject, 1))
+        }
+        waitFor("tab:Spaces"); rule.onNodeWithTag("tab:Spaces").performClick()
+        waitFor("space:todelora")
+        assertTrue(rule.onAllNodes(hasText("Launch")).fetchSemanticsNodes().isNotEmpty())
+        assertTrue("never offered for enabling", rule.onAllNodes(hasTestTag("enable:todelora")).fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("space:todelora").performClick()
+        waitFor("spaceEmpty")
+        assertTrue("no poster", rule.onAllNodes(hasTestTag("spacePoster")).fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("spaceComposer").performTextInput("Ship the Android release")
+        rule.onNodeWithTag("spaceAdd").performClick()
+        waitFor("spaceTask:Ship the Android release")
+        rule.onNodeWithTag("headerMenu").performClick()
+        waitForText("Archive")
+        assertTrue("no template change, no new Space", rule.onAllNodes(hasText("Turn off this Space")).fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithText("Archive").performClick()
+        waitFor("restore:$id")
+        runBlocking { assertEquals("archived", container.spaces.config(id)!!.state) }
+        rule.onNodeWithTag("restore:$id").performClick()
+        waitFor("space:todelora")
+        runBlocking {
+            val config = container.spaces.config(id)!!
+            assertEquals("active", config.state); assertTrue(config.pinned)
+            assertEquals("one ordinary task", 1, container.db.tasks().all().count { it.title == "Ship the Android release" })
+        }
+        rule.onNodeWithTag("tab:My Day").performClick()
     }
 
     @Test fun importantIsInListsAndTheCalendarInPlanned() {

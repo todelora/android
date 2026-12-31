@@ -1,0 +1,163 @@
+{
+  "$comment": "Mirror of todelora/backend contract/openapi.yaml at 91df98d (BL-094, ADR 0011): components.schemas PrivateSpaceConfig and ClaimedPrivateSpace, and the 200 answer of POST /v1/private-spaces/claim, converted to JSON unchanged. The backend keeps them in the OpenAPI only (contract/schemas and contract/fixtures are unchanged for Private Spaces).",
+  "PrivateSpaceConfig": {
+    "type": "object",
+    "additionalProperties": false,
+    "description": "A Private Space configuration (BL-094, ADR 0011): the shape of space-configs-v1 with kind \"private\", an approved private template and the provisioned id. Owner-only; created only by POST /v1/private-spaces/claim; never in the public catalogue. Clients that do not know the template show it with its name and keep it read-only.",
+    "required": [
+      "id",
+      "template",
+      "kind",
+      "tagId"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "pattern": "^spp_[0-9a-f]{32}$",
+        "description": "'spp_' + the assignment id as 32 hex digits."
+      },
+      "template": {
+        "type": "string",
+        "enum": [
+          "todelora"
+        ]
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "private"
+        ]
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "tagId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+        "description": "The mapping tag (cannot change)."
+      },
+      "categories": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key",
+            "tagId"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "product_development",
+                "production_readiness",
+                "marketing_research",
+                "commercial_readiness",
+                "security_infrastructure"
+              ],
+              "description": "Or custom_<name>."
+            },
+            "tagId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            }
+          }
+        }
+      },
+      "state": {
+        "type": "string",
+        "enum": [
+          "active",
+          "archived"
+        ]
+      },
+      "pinned": {
+        "type": "boolean"
+      },
+      "position": {
+        "type": "number"
+      },
+      "showProgress": {
+        "type": "boolean"
+      },
+      "onboardingCompletedUtc": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "createdUtc": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "modifiedUtc": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  },
+  "ClaimedPrivateSpace": {
+    "type": "object",
+    "required": [
+      "assignment_id",
+      "template",
+      "display_name",
+      "tenant_id",
+      "space_config_id",
+      "claimed_at",
+      "new"
+    ],
+    "properties": {
+      "assignment_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "template": {
+        "type": "string"
+      },
+      "display_name": {
+        "type": "string"
+      },
+      "tenant_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "The space holding the configuration."
+      },
+      "space_config_id": {
+        "type": "string",
+        "pattern": "^spp_[0-9a-f]{32}$"
+      },
+      "claimed_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "new": {
+        "type": "boolean",
+        "description": "Claimed by this call."
+      }
+    }
+  },
+  "claimResponse": {
+    "type": "object",
+    "required": [
+      "private_spaces",
+      "conflicts"
+    ],
+    "properties": {
+      "private_spaces": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ClaimedPrivateSpace"
+        }
+      },
+      "conflicts": {
+        "type": "integer",
+        "minimum": 0
+      }
+    }
+  }
+}

@@ -64,6 +64,7 @@ Same semantics as the Windows app ([shared task contract](https://github.com/tod
 - A task is in a Space when it carries the Space's tag. Adding a task in a Space creates the task and that tag link; removing it only unassigns the link. Nothing is copied, so the task still shows in My Day and Planned.
 - Dashboards count each task once. Progress shows only when you turn it on; there are no streaks, scores or advice; My Life never shows overdue counts. Health tasks never show their text in reminders.
 - Turning a Space off archives it (nothing is deleted); deleting it removes its plans and reflections but keeps tasks and tags. My Year carries unfinished plans into the next year only after you approve them.
+- **Private Spaces** (BL-094) exist only for the account an operator assigned one to; the app claims them after sign-in (`POST /v1/private-spaces/claim` in the personal space, once per launch) and never offers creating one. A Private Space shows its own name with a lock, is pinned at first, and can be renamed, unpinned, reordered, archived (it comes back from Archived in the Spaces tab), exported to a JSON file you pick, or deleted for good. Its tasks are ordinary tasks in My Day and Planned, and like Health its content never shows in reminder previews or other Spaces' pickers. A Private Space of a template this version does not know is shown read-only (export and delete only).
 
 ## Calendar
 
