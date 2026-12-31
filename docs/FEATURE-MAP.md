@@ -70,7 +70,7 @@ Code: `features/todo/` (`TodoScreen`, `TodoViewModel`, `TaskDetailScreen`), `dat
 | TODO-VIEW-03 | All Tasks filter: Open, All, Completed | Done | |
 | TODO-VIEW-06 | Counts computed from the same rules as the lists | Done | |
 | TODO-ADD-03 | Quick add in context (My Day, Important, list, default list) | Done | |
-| TODO-ADD-01 | Natural-language quick add | Gap | |
+| TODO-ADD-01 | Natural-language quick add (BL-030: date, time, repeat, "!"; Windows parser and vectors) | Done | `NaturalDateParser`, `NaturalDateParserTest`, `AppFlowsTest.naturalLanguageQuickAdd` |
 | TODO-DATA-01 | Export or import | Gap | Cloud export via the backend. |
 
 ## 3. Notes (`NOTE`)

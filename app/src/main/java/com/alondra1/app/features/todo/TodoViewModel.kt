@@ -8,6 +8,7 @@ import com.alondra1.app.data.local.TaskEntity
 import com.alondra1.app.data.local.TaskListEntity
 import com.alondra1.app.data.repository.InvalidTitleException
 import com.alondra1.app.domain.Navigation
+import com.alondra1.app.domain.NaturalDateParser
 import com.alondra1.app.domain.SmartView
 import com.alondra1.app.domain.StatusFilter
 import com.alondra1.app.domain.TaskRules
@@ -133,17 +134,27 @@ class TodoViewModel(private val container: AppContainer, initial: TodoSelection)
 
     /**
      * Adds a task from the composer with the screen's rules (My Day joins My Day, Important is starred, a task added
-     * in Planned without a date is due today) and the composer's choices on top. Returns an error message or null.
+     * in Planned without a date is due today) and the composer's choices on top. The typed line is read for a date,
+     * time, repeat and "!" (BL-030, Windows `NaturalDateParser`): what it names wins over the view's default date, a
+     * date picked in the composer wins over a typed one, and a typed time in the future gets a reminder.
+     * Returns an error message or null.
      */
     suspend fun add(new: NewTask): String? = try {
-        when (val sel = selection.value) {
+        val now = container.time.zonedNow().toLocalDateTime()
+        val parsed = NaturalDateParser.parse(new.title, now)
+        val due = new.due ?: parsed.dueDate
+        val important = new.important || parsed.important
+        val created = when (val sel = selection.value) {
             is TodoSelection.View -> todo.addTask(
-                new.title, listId = new.listId ?: container.settings.settings.first().defaultListId, view = sel.view,
-                dueDate = new.due ?: if (sel.view == SmartView.PLANNED) container.time.today() else null, important = new.important,
-                attachments = new.attachments,
+                parsed.title, listId = new.listId ?: container.settings.settings.first().defaultListId, view = sel.view,
+                dueDate = due ?: if (sel.view == SmartView.PLANNED) container.time.today() else null,
+                dueTime = parsed.dueTime, important = important, attachments = new.attachments,
             )
-            is TodoSelection.List -> todo.addTask(new.title, listId = new.listId ?: sel.id, dueDate = new.due, important = new.important, attachments = new.attachments)
+            is TodoSelection.List -> todo.addTask(parsed.title, listId = new.listId ?: sel.id, dueDate = due, dueTime = parsed.dueTime, important = important, attachments = new.attachments)
         }
+        parsed.recurrence?.let { rule -> todo.setRecurrence(created.id, if (new.due != null) rule.copy(anchor = new.due) else rule) }
+        val at = created.dueDate?.let { d -> parsed.dueTime?.let { d.atTime(it) } }
+        if (at != null && at.isAfter(now)) todo.addReminder(created.id, at)
         container.telemetry.track(com.alondra1.app.data.telemetry.Telemetry.Event.TaskCreated(com.alondra1.app.data.telemetry.Telemetry.viewOf((selection.value as? TodoSelection.View)?.view)))
         null
     } catch (e: InvalidTitleException) {

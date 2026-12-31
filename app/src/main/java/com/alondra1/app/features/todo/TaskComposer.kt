@@ -68,12 +68,16 @@ import com.alondra1.app.data.local.TaskListEntity
 import com.alondra1.app.design.LocalExtra
 import com.alondra1.app.design.Radius
 import com.alondra1.app.design.Space
+import com.alondra1.app.domain.NaturalDateParser
+import com.alondra1.app.domain.Recurrence
 import com.alondra1.app.domain.TaskAttachment
 import com.alondra1.app.domain.TaskRules
 import com.alondra1.app.ui.DatePickerDialogFor
 import com.alondra1.app.ui.Format
+import com.alondra1.app.ui.is24Hour
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 /** What the composer adds: the chosen values are applied on top of the screen's own rules (My Day, the list). */
 data class NewTask(val title: String, val due: LocalDate?, val important: Boolean, val listId: String?, val attachments: List<TaskAttachment>)
@@ -160,6 +164,12 @@ fun TaskComposer(
                     ),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("quickAdd"),
                 )
+                // What the typed line was read as (BL-030), so a date, time, repeat or "!" in the title is never a surprise.
+                val understood = quickAddHint(text, due, LocalDateTime.now(), is24Hour())
+                if (understood != null) {
+                    Text(understood, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Space.l).padding(bottom = Space.xs).testTag("quickAddHint"))
+                }
                 // Chosen values as removable chips, so it is always visible what will be added.
                 val chips = due != null || listId != null || staged.isNotEmpty()
                 if (chips) {
@@ -206,6 +216,24 @@ fun TaskComposer(
         }
     }
     if (picking) DatePickerDialogFor(due ?: today, onDismiss = { picking = false }, onPicked = { due = it })
+}
+
+/**
+ * The line under the composer's title naming what quick add read from it, e.g. "“Call Sam” · due Tomorrow, at 3:00 PM
+ * with reminder", as on Windows; null when the line names no date, time, repeat or importance. A date picked in the
+ * composer wins over a typed one and is shown as its chip, so it is not repeated here.
+ */
+internal fun quickAddHint(text: String, picked: LocalDate?, now: LocalDateTime, is24: Boolean): String? {
+    if (text.isBlank()) return null
+    val parsed = NaturalDateParser.parse(text, now)
+    if (!parsed.hasSchedule && !parsed.important) return null
+    val parts = buildList {
+        if (picked == null) parsed.dueDate?.let { add("due " + Format.relativeDate(it, now.toLocalDate())) }
+        parsed.dueTime?.let { add("at " + Format.time(it, is24) + " with reminder") }
+        parsed.recurrence?.let { add(Recurrence.describe(it).lowercase()) }
+        if (parsed.important) add("important")
+    }
+    return if (parts.isEmpty()) null else "“${parsed.title}” · " + parts.joinToString(", ")
 }
 
 /** A secondary composer action with a tooltip naming it (long-press). */
