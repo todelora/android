@@ -4,7 +4,7 @@
 
 [![ci](https://github.com/todelora/android/actions/workflows/ci.yml/badge.svg)](https://github.com/todelora/android/actions/workflows/ci.yml)
 
-Personal **To-do** and **Calendar** for Android phones and tablets (standalone Notes and Mail are desktop modules). Local-first: everything works offline, with no account, and stays on the device. Optional paid **Cloud Sync** uses the Todelora backend ([heygenda-backend](https://github.com/todelora/backend)); see [Cloud account and sync](#cloud-account-and-sync).
+Personal **To-do** and **Calendar** for Android phones and tablets (standalone Notes and Mail are desktop modules). Local-first: everything works offline, with no account, and stays on the device. Optional paid **Cloud Sync** uses the Todelora backend ([todelora/backend](https://github.com/todelora/backend)); see [Cloud account and sync](#cloud-account-and-sync).
 
 Phase 1 scope and rules: [docs/CLIENT-REQUIREMENTS.md](docs/CLIENT-REQUIREMENTS.md). Every feature with its code, tests and status: [docs/FEATURE-MAP.md](docs/FEATURE-MAP.md). Not in this app: Mail, Contacts, task attachments (kept unchanged when synced), recurring events, system-calendar access. Task steps, repeats, start dates, several reminders, list groups and completion history work as on Windows (completion spec v1.1 §8.3).
 
@@ -114,7 +114,7 @@ Signing in, plans and opt-in Cloud Sync are in **Settings → Account & Cloud**,
   - Robolectric Compose flows: quick add, complete and Undo; task edit; a remembered Notes tab opens My Day; event creation and validation; search finds tasks and never notes; first run; tablet two-pane; light theme at 200% font.
 - **JVM, notes and sync:** `RichNotesTest` (documents, pictures and limits, search, conflict resolution, meeting notes), `MigrationTest` (1→2, 2→3, 3→4), `SyncEngineTest` and `WireMapperTest` (contract behavior against MockWebServer).
 - **Instrumented** (`connectedDebugAndroidTest`): `DialogFlowsTest` on an emulator: the tag picker on tasks, and an event without Meeting notes and no Notes tab. Robolectric can't idle a Compose `AlertDialog` that contains a text field, so these run on an emulator.
-- **UI quality gate** (AL1-SPEC-0014 §10; design system and policy in heygenda-strategy `design-system/` and `quality/`):
+- **UI quality gate** (AL1-SPEC-0014 §10; design system and policy in todelora/strategy `design-system/` and `quality/`):
   `UiGateSmallPhoneTest`, `UiGateLargePhoneTest` and `UiGateLargeFontTest` (360 dp, 412 dp, 360 dp at 200 % font)
   open My Day, Planned, the Planned calendar, Lists, a list, a task and Settings with the shared synthetic dataset,
   in the light and the dark theme, and check that every control has a spoken name and a 48 dp target and that nothing
@@ -130,7 +130,7 @@ Signing in, plans and opt-in Cloud Sync are in **Settings → Account & Cloud**,
   the two-tone text wordmark (`Hey` in the primary text color, `Genda` in the link color of each theme) inside the
   48 dp header row, with no bird, and that the welcome screen shows the approved bird; the UI gate fails if a gate
   screen draws the bird. The launcher icon layers (`ic_launcher_foreground`, `ic_launcher_monochrome`,
-  `launcher_background`) and `heygenda_logo` are byte-identical copies of heygenda-strategy
+  `launcher_background`) and `heygenda_logo` are byte-identical copies of todelora/strategy
   `04-design/brand/generated` (D-027); the Android 12+ splash shows the adaptive icon on the dark window background.
 - **Store screenshots** (prepared, never uploaded from here): `StoreCaptureTest` and `StoreWelcomeCaptureTest` draw
   1080×1920 px phone screenshots of the prod flavor, light and dark, to `app/build/outputs/store/phone/`
