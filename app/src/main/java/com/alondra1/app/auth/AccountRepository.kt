@@ -1,5 +1,6 @@
 package com.alondra1.app.auth
 
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -53,7 +54,7 @@ class AccountRepository(private val api: ApiClient, private val session: Session
             put("email", email.trim()); put("code", code.trim()); put("challenge_id", challengeId)
             putJsonObject("device") { put("name", deviceName); put("platform", "android") }
         })
-        session.saveTokens(out)
+        session.saveTokens(out, fresh = true)
         return (out["created"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
     }
 
@@ -62,11 +63,18 @@ class AccountRepository(private val api: ApiClient, private val session: Session
         Space(o["id"]!!.jsonPrimitive.content, o["type"]!!.jsonPrimitive.content, o["name"]?.jsonPrimitive?.contentOrNull ?: "", o["role"]!!.jsonPrimitive.content)
     }
 
-    /** The personal space, created on first use (a personal space has only its owner). */
-    suspend fun personalSpace(): Space = spaces().firstOrNull { it.type == "personal" && it.role == "owner" }
-        ?: api.call("POST", "/v1/tenants", buildJsonObject { put("type", "personal") }).let {
-            Space(it["id"]!!.jsonPrimitive.content, "personal", it["name"]?.jsonPrimitive?.contentOrNull ?: "Personal", "owner")
-        }
+    private val personalLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * The personal space, created on first use (a personal space has only its owner). One at a time: the automatic
+     * turn-on at sign-in and Settings ask together, and must not create two.
+     */
+    suspend fun personalSpace(): Space = personalLock.withLock {
+        spaces().firstOrNull { it.type == "personal" && it.role == "owner" }
+            ?: api.call("POST", "/v1/tenants", buildJsonObject { put("type", "personal") }).let {
+                Space(it["id"]!!.jsonPrimitive.content, "personal", it["name"]?.jsonPrimitive?.contentOrNull ?: "Personal", "owner")
+            }
+    }
 
     suspend fun entitlements(tenantId: String) = Entitlements.from(api.call("GET", "/v1/me/entitlements", tenant = tenantId))
 

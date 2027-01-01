@@ -30,7 +30,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alondra1.app.AppContainer
-import com.alondra1.app.data.sync.MergePreview
 import com.alondra1.app.data.sync.SyncState
 import kotlinx.coroutines.launch
 import java.time.ZoneId
@@ -50,7 +49,6 @@ fun CloudAccountSection(container: AppContainer) {
     var plan by remember { mutableStateOf<Entitlements?>(null) }
     var planError by remember { mutableStateOf<String?>(null) }
     var space by remember { mutableStateOf<Space?>(null) }
-    var preview by remember { mutableStateOf<MergePreview?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
     val sharedLists = com.alondra1.app.ui.LocalContainer.current.sharedLists
     var busy by remember { mutableStateOf(false) }
@@ -66,7 +64,13 @@ fun CloudAccountSection(container: AppContainer) {
             planError = if (e.isNetwork) "Connection unavailable. Your local apps keep working." else e.message
         }
     }
-    LaunchedEffect(session.signedIn) { if (session.signedIn) refreshPlan() else { plan = null; space = null } }
+    LaunchedEffect(session.signedIn) {
+        if (session.signedIn) {
+            refreshPlan()
+            // Cloud Sync is on by default when signed in: opening Settings also asks whether it can start now.
+            runCatching { cloud.autoSync.ensure(force = true) }
+        } else { plan = null; space = null }
+    }
 
     if (!session.signedIn) {
         ListItem(
@@ -94,22 +98,22 @@ fun CloudAccountSection(container: AppContainer) {
                     "active" -> "Cloud Sync and Archive are included."
                     "grace" -> "The plan has ended; everything keeps working until " + (plan?.effectiveUntil ?: "soon") + "."
                     "read_only" -> "The plan has ended: cloud data is read-only. New changes stay on this device."
-                    "inactive" -> "Free. Cloud Sync is a paid feature. Plans can't be bought in the app."
+                    "inactive" -> if (plan?.sync == true) "Free. Cloud Sync is included with your account." else "Free. Your data stays on this device."
                     else -> "Checking…"
                 })
             },
             modifier = Modifier.testTag("planStatus"),
         )
         HorizontalDivider()
-        val syncAllowed = plan?.sync == true
         ListItem(
             headlineContent = { Text("Cloud Sync · " + syncLabel(status.state, session.syncEnabled)) },
             supportingContent = {
                 Column {
                     Text(
                         when {
-                            !session.syncEnabled && !syncAllowed -> "Tasks, lists, notes and events can sync between your devices with a paid plan. Nothing is uploaded until you turn it on."
-                            !session.syncEnabled -> "Off. Turn it on to sync tasks, lists, notes and events with your other devices. Mail and contacts are not synced."
+                            !session.syncEnabled && session.syncOff -> status.message.takeIf { status.state == SyncState.ERROR_PERMANENT }
+                                ?: "Off on this device. Turn it on to sync tasks, lists, notes and events with your other devices. Mail and contacts are not synced."
+                            !session.syncEnabled -> status.message ?: "Starting… Tasks, lists, notes and events on this phone sync with your account."
                             else -> status.message ?: "Tasks, lists, notes and events."
                         },
                     )
@@ -120,15 +124,20 @@ fun CloudAccountSection(container: AppContainer) {
             modifier = Modifier.testTag("syncStatus"),
         )
         Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!session.syncEnabled) {
-                Button(enabled = syncAllowed && !busy && plan?.syncWrite == true, modifier = Modifier.testTag("enableSync"), onClick = {
-                    scope.launch { preview = cloud.engine.preview(null) }
+            // On by default while signed in (the merge of this phone's tasks needs no question); off only on purpose.
+            if (!session.syncEnabled && session.syncOff) {
+                Button(enabled = !busy, modifier = Modifier.testTag("enableSync"), onClick = {
+                    scope.launch { busy = true; cloud.autoSync.turnOn(); busy = false; refreshPlan() }
                 }) { Text("Turn on Cloud Sync") }
+            } else if (!session.syncEnabled) {
+                OutlinedButton(enabled = !busy, modifier = Modifier.testTag("retrySync"), onClick = {
+                    scope.launch { busy = true; refreshPlan(); cloud.autoSync.ensure(force = true); busy = false }
+                }) { Text("Try again") }
             } else {
                 Button(enabled = !busy, modifier = Modifier.testTag("syncNow"), onClick = {
                     scope.launch { busy = true; cloud.engine.syncNow(); busy = false; refreshPlan() }
                 }) { Text("Sync now") }
-                OutlinedButton(onClick = { cloud.engine.pause(); cloud.onSyncConfigured(false) }) { Text("Pause") }
+                OutlinedButton(modifier = Modifier.testTag("turnOffSync"), onClick = { cloud.engine.pause(); cloud.onSyncConfigured(false) }) { Text("Turn off") }
             }
         }
         if (session.syncEnabled) SyncTimingSection(cloud)
@@ -158,30 +167,6 @@ fun CloudAccountSection(container: AppContainer) {
     )
 
     if (signingIn) SignInDialog(cloud.account, onDone = { signingIn = false })
-    preview?.let { p ->
-        AlertDialog(
-            onDismissRequest = { preview = null },
-            title = { Text("Turn on Cloud Sync?") },
-            text = {
-                Text("This device has ${p.localTasks} tasks in ${p.localLists} lists, ${p.localNotes} notes and ${p.localEvents} events. " +
-                    "They will be merged with what is already in ${space?.name?.ifBlank { null } ?: "your personal space"} in the cloud: nothing is replaced or deleted. " +
-                    "A backup of this device's data is made first. Mail and contacts are not synced.")
-            },
-            confirmButton = {
-                TextButton(modifier = Modifier.testTag("confirmMerge"), onClick = {
-                    val target = space ?: return@TextButton
-                    preview = null
-                    scope.launch {
-                        busy = true
-                        cloud.engine.enable(target.id)
-                        cloud.onSyncConfigured(true)
-                        busy = false
-                    }
-                }) { Text("Merge and sync") }
-            },
-            dismissButton = { TextButton(onClick = { preview = null }) { Text("Keep local only") } },
-        )
-    }
     if (confirmLogout) {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
@@ -198,7 +183,9 @@ fun CloudAccountSection(container: AppContainer) {
 }
 
 fun syncLabel(state: SyncState, enabled: Boolean): String = when {
-    !enabled && state != SyncState.PAUSED -> "Off"
+    // Not running: turned off, or waiting to start (the plan, another account's data, the connection): say which.
+    !enabled && state !in setOf(SyncState.PAUSED, SyncState.PLAN_REQUIRED, SyncState.READ_ONLY_PLAN, SyncState.ERROR_PERMANENT,
+        SyncState.OFFLINE, SyncState.ERROR_RETRYABLE, SyncState.BOOTSTRAPPING) -> "Off"
     else -> when (state) {
         SyncState.SYNCED -> "Synced"
         SyncState.SYNCING, SyncState.BOOTSTRAPPING -> "Syncing…"

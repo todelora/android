@@ -216,6 +216,12 @@ private fun AppScaffold(
 
     LaunchedEffect(newIntents) { newIntents.collect { nav.handleDeepLink(it) } }
 
+    // Cloud Sync started by itself after signing in: a short note, nothing to answer.
+    container.cloud?.autoSync?.let { auto ->
+        val notice by auto.notice.collectAsStateWithLifecycle()
+        LaunchedEffect(notice) { notice?.let { auto.noticeShown(); snackbar.showSnackbar(it) } }
+    }
+
     fun go(tab: Tab) {
         scope.launch { container.settings.setLastTab(tab) }
         nav.navigate(tab.route) {

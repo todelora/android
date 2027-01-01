@@ -170,7 +170,9 @@ class SyncEngineTest {
         })
     }
 
-    @Test fun nothingIsRecordedBeforeSyncIsTurnedOn() = runBlocking<Unit> {
+    /** Signed out (a guest), nothing is queued or sent; signing in starts sync (AutoSyncTest). */
+    @Test fun nothingIsRecordedBeforeSyncStarts() = runBlocking<Unit> {
+        session.signedOut()
         c.todo.addTask("Local only")
         c.notes.save("n", "Private", "")
         assertEquals(0, c.db.sync().outbox().size)
@@ -485,9 +487,10 @@ class SyncEngineTest {
     }
 
     // ------------------------------------------------------------------ data made without an account, then an account
-    // (analytics spec §9.3). The phone keeps one local profile: signing in changes nothing here, and only turning Cloud
-    // Sync on merges it, after a backup. MIG-01/02/04: enablingMergesBothSidesAndAdoptsTheCloudDefaultList; MIG-03:
-    // nothingIsRecordedBeforeSyncIsTurnedOn; MIG-05: aConflictKeepsBothVersions.
+    // (analytics spec §9.3). The phone keeps one local profile. Since 2027-01-01 (strategy D-047) an email sign-in turns
+    // Cloud Sync on and merges it without a question, after a backup (AutoSync, AutoSyncTest). MIG-01/02/04:
+    // enablingMergesBothSidesAndAdoptsTheCloudDefaultList; MIG-03: nothingIsRecordedBeforeSyncStarts and
+    // AutoSyncTest.signingInTurnsSyncOnAndMergesGuestTasksWithoutAQuestion; MIG-05: aConflictKeepsBothVersions.
 
     private fun created() = pushes.flatMap { it["mutations"]!!.jsonArray }.map { it.jsonObject }
         .filter { it["action"]!!.jsonPrimitive.content == "create" }.map { it["resource_id"]!!.jsonPrimitive.content }

@@ -238,12 +238,13 @@ Code: `auth/` (`ApiClient`, `SessionStore`, `AccountRepository`, `CloudAccountSe
 
 ## 7. Cloud Sync (`SYNC`)
 
-Code: `data/sync/` (`SyncEngine`, `WireMapper`, `OutboxRecorder`, `ChangeRecorder`, `SyncWorker`, `AdaptiveSync`, `AdaptivePolicy`, `SyncEvents`, `EditStamps`, `SyncPreferences`), `data/local/SyncEntities.kt`. Tests: `SyncEngineTest`, `WireMapperTest`, `RichNotesTest`, `AdaptivePolicyTest`, `EditStampsTest`, `AdaptiveSyncFlowTest`.
+Code: `data/sync/` (`SyncEngine`, `AutoSync`, `WireMapper`, `OutboxRecorder`, `ChangeRecorder`, `SyncWorker`, `AdaptiveSync`, `AdaptivePolicy`, `SyncEvents`, `EditStamps`, `SyncPreferences`), `data/local/SyncEntities.kt`. Tests: `SyncEngineTest`, `AutoSyncTest`, `WireMapperTest`, `RichNotesTest`, `AdaptivePolicyTest`, `EditStampsTest`, `AdaptiveSyncFlowTest`.
 
 | ID | Atomic feature | Status | Notes |
 | --- | --- | --- | --- |
 | SYNC-KIND-01 | Kinds: list groups, task lists, tasks (steps, repeat, start date, reminders), note folders, notes (+ pictures), calendar events; completion records | Done | Groups before lists in a push. |
-| SYNC-ON-01 | Merge preview, then download and merge (nothing replaced or deleted) | Done | |
+| SYNC-ON-01 | Download and merge, after a backup (nothing replaced or deleted) | Done | No merge preview since D-047: the merge runs by itself at sign-in. |
+| SYNC-ON-03 | Cloud Sync on by default after an email sign-in (D-047, 2027-01-01; replaces the opt-in of AL1-SPEC-0011 §9.3 MIG-03): personal space found or created (`POST /v1/tenants` type personal), plan checked, tasks made without an account merged without a question, Private Spaces claimed in the first sync, snackbar "Cloud Sync is on. N tasks from this phone were synced to your account."; at launch and in the foreground when it is not running. Turn off in Settings stays off until Turn on Cloud Sync or a new sign-in. A plan without sync (older servers, `403 ENTITLEMENT_REQUIRED`) stays local with a message and is asked again (every 10 minutes in the foreground, at once from Settings → Try again). Signed out: local only | Done | `data/sync/AutoSync.kt`, `SessionStore.syncOff`. Tests: `AutoSyncTest`. |
 | SYNC-ON-02 | Never-synced default list hands its tasks to the cloud default list | Done | |
 | SYNC-OUT-01 | Local changes queued in `sync_outbox` in the same Room transaction | Done | |
 | SYNC-RUN-01 | Push first, then pull; unknown server fields kept (`remoteJson`) | Done | |
@@ -256,8 +257,8 @@ Code: `data/sync/` (`SyncEngine`, `WireMapper`, `OutboxRecorder`, `ChangeRecorde
 | SYNC-ADAPT-03 | Sync timing setting (`sync.preferences`): Adaptive or Real-time, every 5/15/30/60 minutes; hidden on servers without it | Done | `auth/SyncTimingSection.kt`, `SyncPreferences`. |
 | SYNC-CONF-03 | Tasks resolve automatically when the server offers it: `conflict_policy: auto` with stable `edited_at` / `field_edited_at` composed per field in the outbox; server task applied, deletes applied, no copy or prompt; `sync_hint` pulls and boosts | Done | `EditStamps`, Room schema 8. Tests: `EditStampsTest`, `AdaptiveSyncFlowTest`, `MigrationTest`. |
 | SYNC-ERR-01 | Plan ended or offline never deletes local data; `TENANT_NOT_FOUND` turns sync off | Done | |
-| SYNC-ACCT-01 | Data synced with one account is never synced into another: with another account signed in, turning sync on and syncing are refused with a message and nothing is requested or downloaded; the first account resumes | Done | Analytics spec §9.3 MIG-09. `SyncEngine.otherAccount` (`bound_user` vs `user_id`). |
-| SYNC-MIG-01 | Data made without an account, then an account (analytics spec §9.3) | Done (automated) | `SyncEngineTest`: MIG-06/07/08/11 interrupted first sync, plan ended mid-merge, repeat; MIG-09 other account; MIG-13 600 tasks and a later edit; MIG-01/02/04 `enablingMergesBothSides…`, MIG-03 `nothingIsRecordedBeforeSyncIsTurnedOn`, MIG-05 `aConflictKeepsBothVersions`. |
+| SYNC-ACCT-01 | Data synced with one account is never synced into another: with another account signed in, the automatic turn-on, turning sync on and syncing are refused with a message and nothing is requested or downloaded; the first account resumes | Done | Analytics spec §9.3 MIG-09. `SyncEngine.otherAccount` (`bound_user` vs `user_id`). |
+| SYNC-MIG-01 | Data made without an account, then an account (analytics spec §9.3) | Done (automated) | `SyncEngineTest`: MIG-06/07/08/11 interrupted first sync, plan ended mid-merge, repeat; MIG-09 other account; MIG-13 600 tasks and a later edit; MIG-01/02/04 `enablingMergesBothSides…`, MIG-03 (D-047: uploaded at sign-in) `nothingIsRecordedBeforeSyncStarts` and `AutoSyncTest.signingInTurnsSyncOnAndMergesGuestTasksWithoutAQuestion`, MIG-05 `aConflictKeepsBothVersions`; `AutoSyncTest` also MIG-09 at sign-in. |
 
 ## 8. Settings, appearance and data (`SET`)
 

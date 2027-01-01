@@ -28,7 +28,11 @@ open class HeyGendaApp : Application() {
         // Adaptive sync (BL-098): heartbeats and the event stream only while the app is visible; WorkManager otherwise.
         container.cloud?.adaptive?.let { adaptive ->
             androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
-                override fun onStart(owner: androidx.lifecycle.LifecycleOwner) = adaptive.onForeground()
+                override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                    adaptive.onForeground()
+                    // A plan that had no Cloud Sync may include it now (asked at most every 10 minutes).
+                    container.cloud?.let { cloud -> kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { cloud.autoSync.ensure() } } }
+                }
                 override fun onStop(owner: androidx.lifecycle.LifecycleOwner) = adaptive.onBackground()
             })
         }
@@ -37,6 +41,12 @@ open class HeyGendaApp : Application() {
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                 cloud.session.state.map { it.signedIn to it.tenantId }.distinctUntilChanged().collect {
                     runCatching { cloud.engine.refreshAttachmentAccess() }
+                }
+            }
+            // Cloud Sync is on by default when signed in with email: started at launch and after every sign-in.
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                cloud.session.state.map { it.signedIn }.distinctUntilChanged().collect { signedIn ->
+                    if (signedIn) runCatching { cloud.autoSync.ensure(force = true) }
                 }
             }
         }

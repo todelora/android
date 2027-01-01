@@ -4,7 +4,7 @@
 
 [![ci](https://github.com/todelora/android/actions/workflows/ci.yml/badge.svg)](https://github.com/todelora/android/actions/workflows/ci.yml)
 
-Personal **To-do** and **Calendar** for Android phones and tablets (standalone Notes and Mail are desktop modules). Local-first: everything works offline, with no account, and stays on the device. Optional paid **Cloud Sync** uses the Todelora backend ([todelora/backend](https://github.com/todelora/backend)); see [Cloud account and sync](#cloud-account-and-sync).
+Personal **To-do** and **Calendar** for Android phones and tablets (standalone Notes and Mail are desktop modules). Local-first: everything works offline, with no account, and stays on the device. **Cloud Sync**, free with an account and on as soon as you sign in, uses the Todelora backend ([todelora/backend](https://github.com/todelora/backend)); see [Cloud account and sync](#cloud-account-and-sync).
 
 Phase 1 scope and rules: [docs/CLIENT-REQUIREMENTS.md](docs/CLIENT-REQUIREMENTS.md). Every feature with its code, tests and status: [docs/FEATURE-MAP.md](docs/FEATURE-MAP.md). Not in this app: Mail, Contacts, task attachments (kept unchanged when synced), recurring events, system-calendar access. Task steps, repeats, start dates, several reminders, list groups and completion history work as on Windows (completion spec v1.1 §8.3).
 
@@ -96,14 +96,14 @@ Same semantics as the Windows app ([shared task contract](https://github.com/tod
 | Capability | Free | Paid (Personal and up) |
 | --- | --- | --- |
 | Tasks, lists, smart views, reminders, notes, calendar, offline search | Yes | Yes |
-| Cloud Sync of tasks, lists, notes and events | No | Yes, after you opt in |
+| Cloud Sync of tasks, lists, notes and events | Yes, with an account: on when you sign in | Yes |
 | Archive (mail archive and search) | No | Windows only (no mail on Android) |
 
 Completed tasks and Undo are free and are not "Archive".
 
 ## Cloud account and sync
 
-Signing in, plans and opt-in Cloud Sync are in **Settings → Account & Cloud**, and appear only when the build has an API URL. See [docs/CLOUD.md](docs/CLOUD.md).
+Signing in, plans and Cloud Sync (on by default when signed in, with Turn off) are in **Settings → Account & Cloud**, and appear only when the build has an API URL. See [docs/CLOUD.md](docs/CLOUD.md).
 
 ## Tests
 

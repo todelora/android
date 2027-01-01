@@ -151,13 +151,13 @@ class AdaptiveSyncFlowTest {
         }
     }
 
-    private fun sent() = pushes.flatMap { it["mutations"]!!.jsonArray }.map { it.jsonObject }
+    private fun sent() = pushes.toList().flatMap { it["mutations"]!!.jsonArray }.map { it.jsonObject }
 
     @Test fun autoResolvedTaskEditsCarryStableEditTimesAndApplyTheServerCopy() = runBlocking<Unit> {
         heartbeatResponder = { json(heartbeatBody(offsetSeconds = 60)) }
         assertNotNull(adaptive.heartbeat())
         assertTrue(engine.autoResolve)
-        assertEquals("the heartbeat carries the cursor", "c2", heartbeats.last()["cursor"]!!.jsonPrimitive.content)
+        assertEquals("the heartbeat carries the cursor", "c2", heartbeats.toList().last()["cursor"]!!.jsonPrimitive.content)
 
         val before = Instant.now()
         c.todo.getTask("t1")!!.let { c.todo.updateTask(it.copy(title = "Pack bags")) }
@@ -197,7 +197,7 @@ class AdaptiveSyncFlowTest {
         assertEquals("no conflict copy", 1, c.db.tasks().all().size)
         assertEquals("no prompt", 0, c.db.sync().observeIssues().first().size)
         assertEquals(0, c.db.sync().outbox().size)
-        assertTrue("pulled after the push", requests.any { it.startsWith("GET /v1/sync/changes") })
+        assertTrue("pulled after the push", requests.toList().any { it.startsWith("GET /v1/sync/changes") })
         assertTrue("sync interval boosted for a while", adaptive.schedule.boosted(Instant.now()))
         assertEquals(30L, adaptive.schedule.syncIntervalSeconds(Instant.now()))
     }
@@ -241,7 +241,7 @@ class AdaptiveSyncFlowTest {
     @Test fun uploadsFollowThePolicy() = runBlocking<Unit> {
         heartbeatResponder = { json(heartbeatBody(state = "multi_device", min = 100, max = 200)) }
         adaptive.onForeground()
-        waitUntil("first heartbeat and sync") { heartbeats.isNotEmpty() && requests.any { it.startsWith("GET /v1/sync/changes") } }
+        waitUntil("first heartbeat and sync") { heartbeats.isNotEmpty() && requests.toList().any { it.startsWith("GET /v1/sync/changes") } }
         c.todo.getTask("t1")!!.let { c.todo.updateTask(it.copy(title = "Debounced")) }
         waitUntil("debounced upload") { pushes.isNotEmpty() }
         assertEquals("handled in the app, not by WorkManager", 0, legacyRequests.get())
@@ -259,7 +259,7 @@ class AdaptiveSyncFlowTest {
         assertEquals(0, legacyRequests.get())
 
         adaptive.onBackground()
-        waitUntil("background heartbeat") { heartbeats.any { it["state"]?.jsonPrimitive?.content == "background" } }
+        waitUntil("background heartbeat") { heartbeats.toList().any { it["state"]?.jsonPrimitive?.content == "background" } }
         waitUntil("the queued change is handed to WorkManager") { legacyRequests.get() == 1 }
     }
 
@@ -274,12 +274,12 @@ class AdaptiveSyncFlowTest {
         streams += stream("ready", "policy")
         streams += { json("""{"error":{"code":"SYNC_EVENTS_LIMIT","message":"too many"}}""", 429).setHeader("Retry-After", "60") }
         adaptive.onForeground()
-        waitUntil("three connections") { requests.count { it.startsWith("GET /v1/sync/events") } == 3 }
+        waitUntil("three connections") { requests.toList().count { it.startsWith("GET /v1/sync/events") } == 3 }
         waitUntil("refused: heartbeat only") { adaptive.schedule.eventsRefusedUntil != null }
         waitUntil("policy event asks for a heartbeat", 15_000) { heartbeats.size >= 2 }
-        assertTrue("pulled after connecting", requests.count { it.startsWith("GET /v1/sync/changes") } >= 2)
+        assertTrue("pulled after connecting", requests.toList().count { it.startsWith("GET /v1/sync/changes") } >= 2)
         Thread.sleep(500)
-        assertEquals("no reconnect loop after the limit", 3, requests.count { it.startsWith("GET /v1/sync/events") })
+        assertEquals("no reconnect loop after the limit", 3, requests.toList().count { it.startsWith("GET /v1/sync/events") })
         adaptive.onBackground()
     }
 
@@ -291,7 +291,7 @@ class AdaptiveSyncFlowTest {
         assertFalse(session.state.value.syncEnabled)
         Thread.sleep(300)
         assertEquals("a sync asked for before the revocation does not hide it", SyncState.ERROR_PERMANENT, engine.status.value.state)
-        assertEquals(1, requests.count { it.startsWith("GET /v1/sync/events") })
+        assertEquals(1, requests.toList().count { it.startsWith("GET /v1/sync/events") })
         adaptive.onBackground()
     }
 
@@ -306,8 +306,8 @@ class AdaptiveSyncFlowTest {
             else json("""{"namespace":"sync.preferences","version":3,"data":{"mode":"Realtime","intervalMinutes":15}}""")
         }
         val saved = store.save(SyncPreference(SyncPreference.Mode.REALTIME, 15), loaded.version)
-        assertEquals(listOf("\"0\"", "\"2\""), settingsPuts.map { it.first })
-        assertEquals("""{"mode":"Realtime","intervalMinutes":15}""", settingsPuts.last().second["data"].toString())
+        assertEquals(listOf("\"0\"", "\"2\""), settingsPuts.toList().map { it.first })
+        assertEquals("""{"mode":"Realtime","intervalMinutes":15}""", settingsPuts.toList().last().second["data"].toString())
         assertEquals(3L, saved.version)
         assertEquals(SyncPreference.Mode.REALTIME, saved.preference.mode)
 
