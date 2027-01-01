@@ -105,6 +105,23 @@ abstract class UiGateTest(private val device: String) {
     @Test fun spaceHome() = screen("space-home") { seedSpaces(); tab("Spaces"); tap("space:home"); waitFor("spaceDashboard"); waitFor("spaceTask:Clean the windows") }
     @Test fun spaceYear() = screen("space-year") { seedSpaces(); tab("Spaces"); tap("space:my_year"); waitFor("monthChart") }
     @Test fun spacePoster() = screen("space-poster") { seedSpaces(); tab("Spaces"); tap("space:goals"); waitFor("posterStart") }
+    @Test fun spacePrivate() = screen("space-private") { seedPrivateSpace(); tab("Spaces"); tap("space:todelora"); waitFor("spaceDashboard"); waitFor("spaceTask:Ship the Android release") }
+
+    /** A Private Space (BL-094) as the cloud provisions it, renamed, with progress on and tasks in three of its categories. */
+    private fun seedPrivateSpace() = runBlocking {
+        val spaces = container.spaces
+        val today = container.time.today()
+        val id = "spp_0123456789abcdef0123456789abcdef"
+        val tag = container.tags.create("Todelora")
+        container.db.spaces().putConfig(com.alondra1.app.data.local.SpaceConfigEntity(id = id, template = "todelora", kind = "private", name = "Todelora",
+            tagId = tag.id, pinned = true, position = 1.0, createdUtc = container.time.now(), modifiedUtc = container.time.now(), serverVersion = 1))
+        spaces.setShowProgress(id, true)
+        spaces.addTask(id, "Ship the Android release", dueDate = today.plusDays(2), categoryKey = "product_development", categoryLabel = "Product and development")
+        spaces.addTask(id, "Rotate the signing keys", categoryKey = "security_infrastructure", categoryLabel = "Security and infrastructure")
+        val done = spaces.addTask(id, "Interview five early users", categoryKey = "marketing_research", categoryLabel = "Marketing and customer research")
+        container.todo.setCompleted(done.id, true)
+        Unit
+    }
 
     /** Home (progress on) and My Year with tasks and plans, posters seen; Goals enabled with its poster still to show. */
     private fun seedSpaces() = runBlocking {

@@ -209,7 +209,7 @@ private fun AppScaffold(
     val imeVisible = WindowInsets.isImeVisible
     val showBar = topLevel && !useRail && !imeVisible
     val spaceConfigs by remember { container.spaces.observeConfigs() }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val pinnedSpaces = spaceConfigs.filter { it.pinned && it.state == "active" && com.alondra1.app.domain.SpaceTemplates.byId(it.template) != null }
+    val pinnedSpaces = spaceConfigs.filter { it.pinned && it.state == "active" && com.alondra1.app.domain.SpaceTemplates.forConfig(it) != null }
         .sortedBy { it.position }
     val openSpace = backStack?.arguments?.getString("id")?.takeIf { route == Routes.SPACE }
     val onPinnedSpace = openSpace != null && pinnedSpaces.any { it.id == openSpace }
@@ -255,7 +255,7 @@ private fun AppScaffold(
                         NavigationRailItem(
                             selected = selected,
                             onClick = { nav.navigate(Routes.space(space.id)) { launchSingleTop = true } },
-                            icon = { Icon(com.alondra1.app.features.spaces.spaceIcon(space.template), contentDescription = null) },
+                            icon = { Icon(com.alondra1.app.features.spaces.spaceIcon(space), contentDescription = null) },
                             label = { com.alondra1.app.features.spaces.PinnedSpaceLabel(space) },
                             modifier = Modifier.testTag("railSpace:${space.template}"),
                         )

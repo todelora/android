@@ -193,7 +193,12 @@ object WireMapper {
     /** A Space configuration (contract space-configs-v1). `kind` is set by the server and kept from its copy. */
     fun spaceConfig(c: com.alondra1.app.data.local.SpaceConfigEntity): JsonObject {
         val m = base(c.remoteJson)
-        m["id"] = JsonPrimitive(c.id); m["template"] = JsonPrimitive(c.template); m["tagId"] = JsonPrimitive(c.tagId)
+        m["id"] = JsonPrimitive(c.id)
+        // A Private Space (BL-094) keeps the cloud's template, kind and mapping tag: this app never changes them.
+        val private = com.alondra1.app.domain.SpaceTemplates.isPrivate(c)
+        if (!private || m["template"] == null) m["template"] = JsonPrimitive(c.template)
+        if (!private || m["tagId"] == null) m["tagId"] = JsonPrimitive(c.tagId)
+        if (private) m["kind"] = JsonPrimitive(com.alondra1.app.domain.SpaceTemplates.KIND_PRIVATE)
         m.putOrRemove("name", c.name)
         m["categories"] = runCatching { json.parseToJsonElement(c.categoriesJson) as JsonArray }.getOrNull() ?: JsonArray(emptyList())
         m["state"] = JsonPrimitive(c.state); m["pinned"] = JsonPrimitive(c.pinned); m["position"] = JsonPrimitive(c.position)

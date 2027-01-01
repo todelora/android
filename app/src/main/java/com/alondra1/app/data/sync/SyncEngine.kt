@@ -10,8 +10,10 @@ import com.alondra1.app.data.local.AppDatabase
 import com.alondra1.app.data.local.OutboxEntity
 import com.alondra1.app.data.local.SyncIssueEntity
 import com.alondra1.app.data.notifications.ReminderScheduler
+import com.alondra1.app.domain.SpaceTemplates
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -35,6 +37,9 @@ import java.time.Instant
 enum class SyncState { LOCAL_ONLY, SIGN_IN_REQUIRED, PLAN_REQUIRED, READY_OFF, BOOTSTRAPPING, SYNCING, SYNCED, OFFLINE, PAUSED, AUTH_REQUIRED, READ_ONLY_PLAN, CONFLICT, ERROR_RETRYABLE, ERROR_PERMANENT }
 
 data class SyncStatus(val state: SyncState = SyncState.LOCAL_ONLY, val lastSynced: Instant? = null, val message: String? = null)
+
+/** The sync issue's entity type when a Private Space claim needs the personal space. */
+const val PRIVATE_SPACE_ISSUE = "private_space"
 
 /** Shown when another account is signed in than the one this phone's data was synced with. */
 const val OTHER_ACCOUNT = "The tasks on this phone were synced with another account. Sign in with that account to sync them. Nothing was changed."
@@ -180,7 +185,9 @@ class SyncEngine(
             db.events().all().filter { it.serverVersion == null && it.id !in remoteIds["event"].orEmpty() }.forEach { enqueue(EntityType.EVENT, it.id) }
             db.tags().active().filter { it.serverVersion == null && it.id !in remoteIds["tag"].orEmpty() }.forEach { enqueue(EntityType.TAG, it.id) }
             db.tags().assigned().filter { it.serverVersion == null && it.id !in remoteIds["tag_link"].orEmpty() }.forEach { enqueue(EntityType.TAG_LINK, it.id) }
-            db.spaces().configs().filter { it.serverVersion == null && it.id !in remoteIds["space_config"].orEmpty() }.forEach { enqueue(EntityType.SPACE_CONFIG, it.id) }
+            // A Private Space is never sent as a create (the cloud refuses it): it exists only because the cloud made it.
+            db.spaces().configs().filter { it.serverVersion == null && it.id !in remoteIds["space_config"].orEmpty() && !SpaceTemplates.isPrivate(it) }
+                .forEach { enqueue(EntityType.SPACE_CONFIG, it.id) }
             db.spaces().items().filter { it.serverVersion == null && it.id !in remoteIds["space_item"].orEmpty() }.forEach { enqueue(EntityType.SPACE_ITEM, it.id) }
             session.setCursor(cursor)
         }
@@ -241,6 +248,8 @@ class SyncEngine(
                 autoSent.clear()
                 push(s.tenantId)
                 pull(s.tenantId)
+                // After the space's data is here: claim Private Spaces (BL-094); a Space provisioned here arrives now.
+                if (claimPrivateSpaces(s.tenantId)) pull(s.tenantId)
                 pullAgain = false
                 mergeDuplicateTags()
                 // Note pictures are not downloaded: no Notes here (Todo-first desktop spec §8). Pictures of notes
@@ -256,6 +265,45 @@ class SyncEngine(
             }
         }
         _status.value
+    }
+
+    // ------------------------------------------------------------------------------------------- Private Spaces (BL-094)
+
+    /** Account and space pairs the claim already ran for in this process (it is idempotent; once per launch is enough). */
+    private val claimed = mutableSetOf<String>()
+
+    /**
+     * POST /v1/private-spaces/claim in the synced space (backend ADR 0011, runbook private-spaces §2), once per launch
+     * and account: claims what an operator assigned to the signed-in account's verified address and provisions it in
+     * the personal space; with nothing pending it changes nothing. It never fails the sync and shows no error:
+     * 409 PERSONAL_SPACE_REQUIRED (something is pending, but this is not the personal space) leaves one sync issue;
+     * 403 ENTITLEMENT_REQUIRED (no sync plan), 403 FORBIDDEN (demo) and other refusals are quiet; network and server
+     * errors try again at the next sync. True when a Private Space of this space is not on this device yet (pull again).
+     */
+    private suspend fun claimPrivateSpaces(tenantId: String): Boolean {
+        val key = (session.userId() ?: "") + "|" + tenantId
+        if (key in claimed) return false
+        val answer = try {
+            api.call("POST", "/v1/private-spaces/claim", tenant = tenantId)
+        } catch (e: ApiException) {
+            when {
+                e.isNetwork || e.status >= 500 || e.status == 429 || e.status == 408 || e.status == 401 -> Unit
+                e.code == "PERSONAL_SPACE_REQUIRED" -> { claimed += key; noteClaimNeedsPersonalSpace() }
+                else -> claimed += key
+            }
+            return false
+        }
+        claimed += key
+        return (answer["private_spaces"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.any { p ->
+            p["tenant_id"]?.jsonPrimitive?.contentOrNull == tenantId &&
+                p["space_config_id"]?.jsonPrimitive?.contentOrNull?.let { db.spaces().config(it) == null } == true
+        }
+    }
+
+    private suspend fun noteClaimNeedsPersonalSpace() {
+        if (sync.observeIssues().first().any { it.entityType == PRIVATE_SPACE_ISSUE }) return
+        sync.addIssue(SyncIssueEntity(entityType = PRIVATE_SPACE_ISSUE, entityId = "claim", title = "Private Space",
+            message = "A Private Space is waiting for you. It arrives when this phone syncs your personal space.", createdUtc = time.now().toEpochMilli()))
     }
 
     private fun fail(e: ApiException): SyncStatus {
@@ -438,6 +486,8 @@ class SyncEngine(
             }
             when {
                 version == null && deleted -> return null // created and deleted before it ever synced
+                // Never a create for a Private Space (kind private, BL-094): only POST /v1/private-spaces/claim makes one.
+                version == null && row.entityType == EntityType.SPACE_CONFIG.wire && db.spaces().config(row.entityId)?.let(SpaceTemplates::isPrivate) == true -> return null
                 version == null -> { put("action", "create"); put("resource", local) }
                 deleted -> { put("action", "delete"); put("base_version", version) }
                 else -> {
@@ -750,7 +800,11 @@ class SyncEngine(
                 db.tags().putLink(WireMapper.tagLinkFrom(o, version))
             }
             EntityType.SPACE_CONFIG.wire -> (record["space_config"] as? JsonObject)?.let { o ->
-                val local = db.spaces().config(o["id"]!!.jsonPrimitive.content)
+                // A Private Space (OpenAPI PrivateSpaceConfig) is accepted only with its provisioned id shape.
+                val kind = (o["kind"] as? JsonPrimitive)?.contentOrNull
+                val configId = (o["id"] as? JsonPrimitive)?.contentOrNull ?: return
+                if ((kind == SpaceTemplates.KIND_PRIVATE || configId.startsWith("spp_")) && (kind != SpaceTemplates.KIND_PRIVATE || !SpaceTemplates.isPrivateId(configId))) return
+                val local = db.spaces().config(configId)
                 if (!force && local?.serverVersion != null && local.serverVersion >= version) return
                 db.spaces().putConfig(WireMapper.spaceConfigFrom(o, version))
                 // The same Space enabled here before this device synced (bootstrap): adopt the cloud's tags.
@@ -809,7 +863,8 @@ class SyncEngine(
     private suspend fun spaceConflict(row: OutboxEntity, code: String?, current: JsonObject?, currentDeleted: Boolean): Boolean {
         val local = db.spaces().config(row.entityId) ?: return false
         if (currentDeleted || code == "NOT_FOUND") {
-            if (local.deletedUtc != null) { tombstone(row.entityType, row.entityId); return true }
+            // A Private Space deleted in the cloud is gone for good (never reissued, never re-created from here).
+            if (local.deletedUtc != null || SpaceTemplates.isPrivate(local)) { tombstone(row.entityType, row.entityId); return true }
             db.spaces().putConfig(local.copy(serverVersion = null, remoteJson = null))
             enqueue(EntityType.SPACE_CONFIG, local.id)
             return true
@@ -889,7 +944,9 @@ class SyncEngine(
                 for (space in db.spaces().configs()) {
                     val categories = com.alondra1.app.domain.SpaceCategoryRef.parse(space.categoriesJson)
                     if (space.tagId != other.id && categories.none { it.tagId == other.id }) continue
-                    db.spaces().putConfig(space.copy(tagId = if (space.tagId == other.id) keeper.id else space.tagId,
+                    // A Private Space's mapping tag is the cloud's and never changes; only its category tags follow.
+                    val remap = space.tagId == other.id && !SpaceTemplates.isPrivate(space)
+                    db.spaces().putConfig(space.copy(tagId = if (remap) keeper.id else space.tagId,
                         categoriesJson = com.alondra1.app.domain.SpaceCategoryRef.encode(categories.map { if (it.tagId == other.id) it.copy(tagId = keeper.id) else it }),
                         modifiedUtc = now))
                     enqueue(EntityType.SPACE_CONFIG, space.id)

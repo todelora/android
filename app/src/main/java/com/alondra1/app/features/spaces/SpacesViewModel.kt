@@ -32,13 +32,15 @@ data class SpacesUiState(
     val now: ZonedDateTime = ZonedDateTime.now(),
 ) {
     val today: LocalDate get() = now.toLocalDate()
-    val active: List<SpaceConfigEntity> get() = configs.filter { it.state == "active" && SpaceTemplates.byId(it.template) != null }
-    /** Pinned first (by position), then the other active Spaces in catalogue order. */
+    val active: List<SpaceConfigEntity> get() = configs.filter { it.state == "active" && SpaceTemplates.forConfig(it) != null }
+    /** Archived Private Spaces (BL-094): they are never in the catalogue, so they come back from here. */
+    val archivedPrivate: List<SpaceConfigEntity> get() = configs.filter { it.state == "archived" && it.deletedUtc == null && SpaceTemplates.isPrivate(it) }
+    /** Pinned first (by position), then the other active Spaces: Private Spaces, then catalogue order. */
     val ordered: List<SpaceConfigEntity> get() = active.sortedWith(compareBy({ !it.pinned }, { if (it.pinned) it.position else 0.0 },
         { SpaceTemplates.FREE_ORDER.indexOf(it.template) }))
     fun config(id: String) = configs.firstOrNull { it.id == id }
     fun dashboard(config: SpaceConfigEntity): SpaceDashboard =
-        SpaceRules.dashboard(config, SpaceTemplates.byId(config.template), tasks, links, items, now)
+        SpaceRules.dashboard(config, SpaceTemplates.forConfig(config), tasks, links, items, now)
 }
 
 /** The Spaces tab and every Space dashboard; all changes are local first and sync through the outbox. */
@@ -63,6 +65,11 @@ class SpacesViewModel(private val container: AppContainer) : ViewModel() {
 
     fun enable(template: SpaceTemplate, name: String, onDone: (String) -> Unit = {}) = run { onDone(spaces.enable(template.id, name).id) }
     fun archive(id: String) = run { spaces.archive(id) }
+    fun restore(id: String) = run { spaces.restore(id) }
+    fun rename(id: String, name: String) = run { spaces.rename(id, name) }
+    /** The Space as a JSON document, for a file the person picked (null after a refusal, which is shown). */
+    suspend fun export(id: String): String? = try { spaces.export(id) } catch (e: SpaceException) { _message.value = e.message; null }
+    fun exported(ok: Boolean) { _message.value = if (ok) "Space exported." else "The file could not be written. Nothing was exported." }
     fun delete(id: String) = run { spaces.delete(id) }
     fun setPinned(id: String, pinned: Boolean) = run { spaces.setPinned(id, pinned) }
     fun move(id: String, delta: Int) = run { spaces.movePinned(id, delta) }

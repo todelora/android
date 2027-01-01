@@ -34,6 +34,10 @@ data class SpaceTemplate(
     val itemTypes: List<String>,
     val pressureFree: Boolean,
     val sensitive: Boolean,
+    /** A Private Space template (BL-094, backend ADR 0011): owner-only, provisioned by the cloud, never enabled here. */
+    val private: Boolean = false,
+    /** A Private Space whose template this app does not know: shown with its name, synced and deletable, not edited. */
+    val readOnly: Boolean = false,
 ) {
     val configId: String get() = SpaceTemplates.configId(id)
 }
@@ -66,9 +70,40 @@ object SpaceTemplates {
 
     fun byId(id: String): SpaceTemplate? = bundled.firstOrNull { it.id == id }
 
+    const val KIND_PRIVATE = "private"
+    private val PRIVATE_ID = Regex("^spp_[0-9a-f]{32}$")
+
+    /**
+     * The approved Private Space templates (backend `tasks.PrivateSpaceTemplates`, OpenAPI `PrivateSpaceConfig`). They are
+     * not in the public catalogue and are never offered for enabling: a Private Space exists only because the cloud
+     * provisioned it after an operator assignment was claimed. Private content is sensitive: it stays out of notification
+     * previews and suggestions, like Health.
+     */
+    val privateTemplates: List<SpaceTemplate> = listOf(
+        SpaceTemplate("todelora", KIND_PRIVATE,
+            listOf("product_development", "production_readiness", "marketing_research", "commercial_readiness", "security_infrastructure"),
+            itemTypes = emptyList(), pressureFree = false, sensitive = true, private = true),
+    )
+
+    /** A Private Space configuration (kind private; its id is spp_ + 32 hex digits). */
+    fun isPrivate(config: SpaceConfigEntity): Boolean = config.kind == KIND_PRIVATE || config.id.startsWith("spp_")
+
+    /** The id shape of a Private Space: 'spp_' + the assignment id as 32 hex digits. */
+    fun isPrivateId(id: String): Boolean = PRIVATE_ID.matches(id)
+
+    /**
+     * The template a configuration is shown with: a free catalogue template, an approved private template, or (a
+     * Private Space of a template this version does not know) a read-only one. Null: not shown (an unknown free kind).
+     */
+    fun forConfig(config: SpaceConfigEntity): SpaceTemplate? =
+        if (isPrivate(config)) privateTemplates.firstOrNull { it.id == config.template }
+            ?: SpaceTemplate(config.template, KIND_PRIVATE, emptyList(), emptyList(), pressureFree = false, sensitive = true, private = true, readOnly = true)
+        else byId(config.template)
+
     /** English names for places without resources (sync issue titles). The UI uses the localized string resources. */
     fun englishName(template: String): String = when (template) {
         "my_life" -> "My Life"; "goals" -> "Goals"; "home" -> "Home"; "health" -> "Health"; "family" -> "Family"; "my_year" -> "My Year"
+        "todelora" -> "Todelora"
         else -> "Space"
     }
 
@@ -199,9 +234,14 @@ object SpaceRules {
         }
     }
 
-    /** True when the task is in a sensitive Space (Health): its text stays out of notification previews and suggestions. */
+    /**
+     * True when the task is in a sensitive Space (Health) or a Private Space (BL-094): its text stays out of notification
+     * previews and suggestions. A Private Space's category tags count too, so a task tagged only by category is covered.
+     */
     fun isSensitive(taskId: String, configs: List<SpaceConfigEntity>, links: List<TagLinkEntity>): Boolean {
-        val sensitiveTags = configs.filter { it.deletedUtc == null && SpaceTemplates.byId(it.template)?.sensitive == true }.map { it.tagId }.toSet()
+        val sensitiveTags = configs.filter { it.deletedUtc == null && SpaceTemplates.forConfig(it)?.sensitive == true }.flatMap { c ->
+            listOf(c.tagId) + if (SpaceTemplates.isPrivate(c)) SpaceCategoryRef.parse(c.categoriesJson).map { it.tagId } else emptyList()
+        }.toSet()
         return links.any { it.objectType == TagRules.TASK && it.objectRef == taskId && it.tagId in sensitiveTags && !it.removed && it.deletedUtc == null }
     }
 

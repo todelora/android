@@ -14,12 +14,17 @@
     <string name="space_name_home">Home</string>
     <string name="space_name_health">Health</string>
     <string name="space_name_family">Family</string>
+    <!-- Private Spaces (BL-094): never in the catalogue; the name shown is the configuration's own name when it has one. -->
+    <string name="space_name_todelora">Todelora</string>
+    <string name="space_name_other">Space</string>
     <string name="space_about_my_life">Wishes, experiences and time for yourself</string>
     <string name="space_about_my_year">Your year: plans, important dates and reflections</string>
     <string name="space_about_goals">Ambitions, milestones and next steps</string>
     <string name="space_about_home">Chores, maintenance and the household</string>
     <string name="space_about_health">Appointments, routines and rest</string>
     <string name="space_about_family">Shared chores, children and celebrations</string>
+    <string name="space_about_todelora">Private: only you can see it</string>
+    <string name="space_about_private">Private: only you can see it</string>
     <string name="space_poster_my_life">Be a little selfish. Make time for what makes you happy.</string>
     <string name="space_poster_my_year">Make this year yours. Live what you plan.</string>
     <string name="space_poster_goals">Dream it. Take the next step.</string>
@@ -53,4 +58,9 @@
     <string name="space_category_family">Family</string>
     <string name="space_category_career">Career</string>
     <string name="space_category_home_finance">Home and finances</string>
+    <string name="space_category_product_development">Product and development</string>
+    <string name="space_category_production_readiness">Production readiness</string>
+    <string name="space_category_marketing_research">Marketing and customer research</string>
+    <string name="space_category_commercial_readiness">Commercial readiness</string>
+    <string name="space_category_security_infrastructure">Security and infrastructure</string>
 </resources>
