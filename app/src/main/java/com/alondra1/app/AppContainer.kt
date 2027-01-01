@@ -46,7 +46,10 @@ class AppContainer(
     class Cloud(val session: SessionStore, val api: ApiClient, val account: AccountRepository, val engine: SyncEngine,
         /** Adaptive sync (heartbeat, policy, event stream); null in tests that do not need it. */
         val adaptive: com.alondra1.app.data.sync.AdaptiveSync? = null,
-        val onSyncConfigured: (Boolean) -> Unit)
+        val onSyncConfigured: (Boolean) -> Unit) {
+        /** Cloud Sync on by default while signed in with email; off when signed out. */
+        val autoSync by lazy { com.alondra1.app.data.sync.AutoSync(account, session, engine, onSyncConfigured) }
+    }
 
     val syncEngine: SyncEngine? get() = cloud?.engine
 

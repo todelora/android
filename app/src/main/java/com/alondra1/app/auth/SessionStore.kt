@@ -17,6 +17,11 @@ data class SessionState(
     val tenantId: String? = null,
     val syncEnabled: Boolean = false,
     val boundUser: String? = null,
+    /**
+     * The person turned Cloud Sync off on this device while signed in (or sync stopped for good, e.g. access to the
+     * space ended). Cloud Sync is on by default when signed in; a new sign-in clears this.
+     */
+    val syncOff: Boolean = false,
 )
 
 /**
@@ -34,6 +39,8 @@ open class SessionStore(private val prefs: SharedPreferences?) {
         tenantId = prefs?.getString(K_TENANT, null),
         syncEnabled = prefs?.getBoolean(K_SYNC, false) ?: false,
         boundUser = prefs?.getString(K_BOUND, null),
+        // Before automatic Cloud Sync, a space chosen and then paused meant "off": kept as the person's choice.
+        syncOff = prefs?.getBoolean(K_SYNC_OFF, prefs.getString(K_TENANT, null) != null && !prefs.getBoolean(K_SYNC, false)) ?: false,
     )
 
     private fun edit(block: SharedPreferences.Editor.() -> Unit) {
@@ -46,7 +53,8 @@ open class SessionStore(private val prefs: SharedPreferences?) {
     fun cursor(): String? = prefs?.getString(K_CURSOR, null)
     fun userId(): String? = prefs?.getString(K_USER, null)
 
-    fun saveTokens(response: JsonObject) {
+    /** [fresh]: a new email sign-in, so Cloud Sync is on by default again (in the same write, seen together). */
+    fun saveTokens(response: JsonObject, fresh: Boolean = false) {
         access = response["access_token"]?.jsonPrimitive?.contentOrNull
         val refresh = response["refresh_token"]?.jsonPrimitive?.contentOrNull
         val user = response["user"]?.jsonObject
@@ -54,6 +62,7 @@ open class SessionStore(private val prefs: SharedPreferences?) {
             putString(K_REFRESH, refresh)
             user?.get("email")?.jsonPrimitive?.contentOrNull?.let { putString(K_EMAIL, it) }
             user?.get("id")?.jsonPrimitive?.contentOrNull?.let { putString(K_USER, it) }
+            if (fresh) putBoolean(K_SYNC_OFF, false)
         }
     }
 
@@ -61,6 +70,9 @@ open class SessionStore(private val prefs: SharedPreferences?) {
         putString(K_TENANT, tenantId); putBoolean(K_SYNC, enabled)
         if (enabled) putString(K_BOUND, prefs?.getString(K_USER, null))
     }
+
+    /** Cloud Sync turned off on purpose (true) or back to the default, on (false). */
+    fun setSyncOff(off: Boolean) = edit { putBoolean(K_SYNC_OFF, off) }
 
     fun setCursor(cursor: String?) = edit { putString(K_CURSOR, cursor) }
 
@@ -78,6 +90,7 @@ open class SessionStore(private val prefs: SharedPreferences?) {
         private const val K_SYNC = "sync_enabled"
         private const val K_CURSOR = "cursor"
         private const val K_BOUND = "bound_user"
+        private const val K_SYNC_OFF = "sync_off"
 
         /** "secure_session" is excluded from backups and device transfer (res/xml/data_extraction_rules.xml). */
         fun create(context: Context): SessionStore {

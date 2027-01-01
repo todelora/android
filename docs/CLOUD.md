@@ -8,10 +8,14 @@ The app works fully without an account. **Settings → Account & Cloud** is show
 ## What it does
 
 - **Sign-in.** You sign in with a 6-digit code sent by email; there is no password. Tokens are kept in EncryptedSharedPreferences.
-- **Plans.** The server's entitlements decide what is allowed. Payment is a placeholder; see heygenda-backend `docs/BILLING_SPEC.md`.
+- **Plans.** The server's entitlements decide what is allowed. Cloud Sync is free for every registered account (owner decision 2027-01-01); an older server whose Free plan has no sync answers `403 ENTITLEMENT_REQUIRED`, which is handled below. Payment is a placeholder; see heygenda-backend `docs/BILLING_SPEC.md`.
 - **Cloud Sync:**
   - **What syncs:** tasks, lists, notes, note folders, note pictures and calendar events, with the same protocol as the Windows app. List groups are not synced on Android.
-  - **Turning it on.** You see a merge preview first. Nothing is replaced or deleted, and the device's never-synced default list hands its tasks over to the cloud default list.
+  - **On by default when signed in (strategy D-047, 2027-01-01; replaces the opt-in of AL1-SPEC-0011 §9.3 MIG-03).** After an email sign-in, at launch and when the app comes to the foreground, `AutoSync` finds the personal space (or creates it, `POST /v1/tenants` with `type: personal`), checks `GET /v1/me/entitlements` and starts sync. Tasks, lists, notes and events made on this phone without an account are merged into the account without a question, after a backup: nothing is replaced or deleted, nothing is sent twice, and the device's never-synced default list hands its tasks over to the cloud default list. The first sync claims Private Spaces. A snackbar says "Cloud Sync is on. N tasks from this phone were synced to your account."
+  - **Turning it off.** Settings → Account & Cloud → **Turn off** stops sync on this device (queued changes stay queued) and it stays off until **Turn on Cloud Sync** or a new sign-in. An ended space (`TENANT_NOT_FOUND`) also stays off until turned on.
+  - **Signed out:** no Cloud Sync, local only. Logging out keeps everything on the device.
+  - **Another account (MIG-09).** If this phone's data was synced with one account and another signs in, nothing is sent or downloaded; Settings says so.
+  - **A plan without sync** (older servers): nothing is uploaded, the plan message is shown, and the plan is asked again every 10 minutes in the foreground or at once with **Try again**; sync starts as soon as it is allowed.
   - **Recording.** Once sync is set up, local changes are queued in `sync_outbox`, in the same Room transaction as the change.
   - **Order.** Each sync run pushes first, then pulls. A pull never overwrites unsent edits.
   - **When it runs.** WorkManager runs sync with a network constraint, after local changes, when the app starts, and when the connection comes back.
@@ -30,6 +34,7 @@ The app works fully without an account. **Settings → Account & Cloud** is show
 | Part | Where |
 | --- | --- |
 | Sync engine, wire format, outbox recording, worker | `app/src/main/java/com/alondra1/app/data/sync/` (`SyncEngine`, `WireMapper`, `OutboxRecorder`, `SyncWorker`) |
+| Cloud Sync on at sign-in | `data/sync/AutoSync.kt`, `SessionStore.syncOff`, the notice in `navigation/AppNavigation.kt` |
 | Adaptive sync | `data/sync/` (`AdaptiveSync` lifecycle and scheduling, `AdaptivePolicy` policy and backoff, `SyncEvents` event stream, `EditStamps` edit times, `SyncPreferences`), `auth/SyncTimingSection.kt` |
 | API client, session, account and settings UI | `auth/` (`ApiClient`, `SessionStore`, `AccountRepository`, `CloudAccountSection`) |
 | Sync tables | `data/local/SyncEntities.kt`; Room schema 2 adds them (`MIGRATION_1_2`), schema 4 adds `sync_issues.copyId` (`MIGRATION_3_4`) |
@@ -37,5 +42,5 @@ The app works fully without an account. **Settings → Account & Cloud** is show
 
 ## Tests
 
-- `SyncEngineTest` and `WireMapperTest` (JVM, MockWebServer) cover the contract behaviour, including a note conflict that is then combined. Adaptive sync: `AdaptivePolicyTest`, `EditStampsTest` (pure) and `AdaptiveSyncFlowTest` (heartbeat, event stream, auto resolution, older server, preference, against MockWebServer). All features: [FEATURE-MAP.md](FEATURE-MAP.md).
+- `AutoSyncTest` covers the turn-on at sign-in (guest tasks merged once, personal space created, Private Spaces claim, a plan without sync, MIG-09, turning off). `SyncEngineTest` and `WireMapperTest` (JVM, MockWebServer) cover the contract behaviour, including a note conflict that is then combined. Adaptive sync: `AdaptivePolicyTest`, `EditStampsTest` (pure) and `AdaptiveSyncFlowTest` (heartbeat, event stream, auto resolution, older server, preference, against MockWebServer). All features: [FEATURE-MAP.md](FEATURE-MAP.md).
 - To check against a real backend, run the devserver (`go run ./cmd/devserver -addr 127.0.0.1:8080 -dir .dev -grant-paid` in heygenda-backend), install the debug build on an emulator, and sign in. The codes are written to `.dev/codes.json` instead of being emailed.

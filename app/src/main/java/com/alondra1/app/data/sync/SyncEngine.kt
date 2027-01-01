@@ -44,6 +44,9 @@ const val PRIVATE_SPACE_ISSUE = "private_space"
 /** Shown when another account is signed in than the one this phone's data was synced with. */
 const val OTHER_ACCOUNT = "The tasks on this phone were synced with another account. Sign in with that account to sync them. Nothing was changed."
 
+const val PLAN_MESSAGE = "Cloud Sync isn't available for this space yet. Your data stays on this device; Todelora tries again later."
+const val READ_ONLY_MESSAGE = "The plan ended: cloud data is read-only. New changes stay on this device."
+
 data class MergePreview(val localTasks: Int, val localLists: Int, val localNotes: Int, val localEvents: Int, val cloudObjects: Long?)
 
 /**
@@ -84,6 +87,9 @@ class SyncEngine(
     private var pullAgain = false
     /** Mutation ids sent in the current push with conflict_policy auto. */
     private val autoSent = mutableSetOf<String>()
+
+    /** Tasks on this phone that no cloud has yet (made without an account, or before sync started). */
+    suspend fun unsyncedTaskCount(): Int = db.tasks().all().count { it.serverVersion == null }
 
     /** Queued local changes not yet acknowledged by the server. */
     suspend fun pendingCount(): Int = sync.outbox().size
@@ -129,17 +135,32 @@ class SyncEngine(
      * True when this phone's data was synced with one account and another is signed in now. Syncing would mix the two
      * accounts' data here and let the next account see it (analytics spec §9.3 MIG-09), so it is refused.
      */
-    private fun otherAccount(): Boolean {
+    fun otherAccount(): Boolean {
         val bound = session.state.value.boundUser
         val user = session.userId()
         return !bound.isNullOrEmpty() && !user.isNullOrEmpty() && !bound.equals(user, ignoreCase = true)
     }
 
-    /** Stop syncing on this device. Local data stays; queued changes stay queued for a later re-enable. */
+    /**
+     * The person turned Cloud Sync off on this device. Local data stays; queued changes stay queued for a later
+     * re-enable, and the automatic turn-on at sign-in leaves it off until they turn it on again or sign in anew.
+     */
     fun pause() {
         session.setSync(session.state.value.tenantId, false)
+        session.setSyncOff(true)
         set(SyncState.PAUSED)
     }
+
+    /** The automatic turn-on found that the space's plan has no Cloud Sync: nothing is sent, the data stays here. */
+    fun planRequired(readOnly: Boolean = false) {
+        set(if (readOnly) SyncState.READ_ONLY_PLAN else SyncState.PLAN_REQUIRED, if (readOnly) READ_ONLY_MESSAGE else PLAN_MESSAGE)
+    }
+
+    /** The automatic turn-on refused because this phone's data belongs to another account (MIG-09). */
+    fun refuseOtherAccount() = set(SyncState.ERROR_PERMANENT, OTHER_ACCOUNT)
+
+    /** The automatic turn-on could not reach the cloud or was refused before sync started ([ApiException]). */
+    fun startFailed(e: ApiException): SyncStatus = fail(e)
 
     private fun backupDatabase() {
         val dir = backupDir ?: return
@@ -311,12 +332,12 @@ class SyncEngine(
             e.isNetwork -> set(SyncState.OFFLINE, "Offline. Changes are saved on this device and will sync later.")
             e.code == "ENTITLEMENT_REQUIRED" -> {
                 val readOnly = e.body?.get("entitlement_state")?.jsonPrimitive?.contentOrNull == "read_only"
-                set(if (readOnly) SyncState.READ_ONLY_PLAN else SyncState.PLAN_REQUIRED,
-                    if (readOnly) "The plan ended: cloud data is read-only. New changes stay on this device." else "Cloud Sync needs a paid plan for this space. Your data stays on this device.")
+                set(if (readOnly) SyncState.READ_ONLY_PLAN else SyncState.PLAN_REQUIRED, if (readOnly) READ_ONLY_MESSAGE else PLAN_MESSAGE)
             }
             e.code == "UNAUTHENTICATED" || e.status == 401 -> set(SyncState.AUTH_REQUIRED, "Sign in again to resume Cloud Sync. Nothing was deleted.")
             e.code == "TENANT_NOT_FOUND" -> {
                 session.setSync(session.state.value.tenantId, false)
+                session.setSyncOff(true) // not turned on again by itself: the person decides (Settings → Account & Cloud)
                 set(SyncState.ERROR_PERMANENT, "You no longer have access to this space. Sync stopped; your local data is kept.")
             }
             e.status >= 500 || e.status == 429 || e.status == 408 -> set(SyncState.ERROR_RETRYABLE, "The cloud is busy. Todelora will retry.")

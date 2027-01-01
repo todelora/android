@@ -6,8 +6,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 
 /**
- * Account & Cloud in Settings while no cloud account is connected. Accurate status only: Cloud Sync and Archive
- * are optional paid features and are shown as not active.
+ * Account & Cloud in Settings while no cloud account is connected. Accurate status only: Cloud Sync (free with an
+ * account) and Archive (paid) are shown as not active.
  */
 @Composable
 fun LocalOnlyAccountSection() {
@@ -17,7 +17,7 @@ fun LocalOnlyAccountSection() {
     )
     HorizontalDivider()
     ListItem(
-        headlineContent = { Text("Cloud Sync · Paid") },
+        headlineContent = { Text("Cloud Sync · Free with an account") },
         supportingContent = { Text("Not active. Your data stays on this device and is not backed up to the cloud.") },
     )
     HorizontalDivider()
