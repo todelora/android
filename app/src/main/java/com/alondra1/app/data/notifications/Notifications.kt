@@ -22,6 +22,8 @@ import com.alondra1.app.R
  */
 object Notifications {
     const val CHANNEL_TASKS = "task_reminders"
+    /** The task reminder title when its text must not show (lock screen, sensitive Spaces). */
+    const val GENERIC_TASK_TITLE = "Todelora reminder"
     const val CHANNEL_EVENTS = "event_reminders"
 
     fun createChannels(context: Context) {
@@ -52,7 +54,7 @@ object Notifications {
         val pending = PendingIntent.getActivity(context, notificationId, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val publicVersion = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_todelora)
-            .setContentTitle(if (channel == CHANNEL_TASKS) "Todelora reminder" else "Todelora event")
+            .setContentTitle(if (channel == CHANNEL_TASKS) GENERIC_TASK_TITLE else "Todelora event")
             .build()
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_todelora)

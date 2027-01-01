@@ -40,7 +40,7 @@ Kotlin, Jetpack Compose with Material 3, single activity, Navigation Compose, MV
 | `data/sync/` | Cloud Sync: `SyncEngine`, `WireMapper`, `OutboxRecorder`, `SyncWorker`. The free build uses `ChangeRecorder.LocalOnly`: nothing is queued or sent. |
 | `auth/` | Todelora account: API client, session, sign-in and the Account & Cloud settings section. |
 | `features/` | Screens and view models: `todo`, `calendar`, `search`, `settings`, `onboarding`. |
-| `navigation/` | Bottom bar on phones, navigation rail from 600dp, list/detail panes from 840dp; `alondra1://task|note|event/{id}` deep links. |
+| `navigation/` | Four tabs (My Day, Planned, Lists, Spaces); bottom bar on phones, navigation rail from 600dp, list/detail panes from 840dp; `alondra1://task|note|event/{id}` deep links. |
 | `design/` | Brand tokens and the Material theme (dark by default, light, follow system). |
 
 ## To-do rules
@@ -57,6 +57,13 @@ Same semantics as the Windows app ([shared task contract](https://github.com/tod
 - **Deleting a list** asks first. By default its tasks move to **Tasks**; the default list can't be deleted.
 - Complete, delete and restore offer **Undo**. Deletes are tombstones, so a future sync can't bring a task back.
 - New IDs are 32 lowercase hex characters (as on Windows), dates are date-only, and times are local wall-clock values.
+
+## Spaces
+
+- **Spaces** (the fourth tab, BL-091) are dashboards over your own tasks: My Life, My Year, Goals, Home, Health and Family. Enable only the ones you want; they work offline from the bundled catalogue and sync like tags.
+- A task is in a Space when it carries the Space's tag. Adding a task in a Space creates the task and that tag link; removing it only unassigns the link. Nothing is copied, so the task still shows in My Day and Planned.
+- Dashboards count each task once. Progress shows only when you turn it on; there are no streaks, scores or advice; My Life never shows overdue counts. Health tasks never show their text in reminders.
+- Turning a Space off archives it (nothing is deleted); deleting it removes its plans and reflections but keeps tasks and tags. My Year carries unfinished plans into the next year only after you approve them.
 
 ## Calendar
 

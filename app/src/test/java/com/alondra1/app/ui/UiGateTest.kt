@@ -101,6 +101,32 @@ abstract class UiGateTest(private val device: String) {
         waitFor("tagSettings")
     }
 
+    @Test fun spaces() = screen("spaces") { seedSpaces(); tab("Spaces"); waitFor("space:home") }
+    @Test fun spaceHome() = screen("space-home") { seedSpaces(); tab("Spaces"); tap("space:home"); waitFor("spaceDashboard"); waitFor("spaceTask:Clean the windows") }
+    @Test fun spaceYear() = screen("space-year") { seedSpaces(); tab("Spaces"); tap("space:my_year"); waitFor("monthChart") }
+    @Test fun spacePoster() = screen("space-poster") { seedSpaces(); tab("Spaces"); tap("space:goals"); waitFor("posterStart") }
+
+    /** Home (progress on) and My Year with tasks and plans, posters seen; Goals enabled with its poster still to show. */
+    private fun seedSpaces() = runBlocking {
+        val spaces = container.spaces
+        val today = container.time.today()
+        val home = spaces.enable("home", "Home"); spaces.completeOnboarding(home.id); spaces.setShowProgress(home.id, true)
+        spaces.addTask(home.id, "Service the boiler", dueDate = today.plusDays(3), categoryKey = "maintenance", categoryLabel = "Maintenance")
+        val windows = spaces.addTask(home.id, "Clean the windows", categoryKey = "cleaning", categoryLabel = "Cleaning")
+        container.todo.setRecurrence(windows.id, com.alondra1.app.domain.RecurrenceRule(com.alondra1.app.domain.Frequency.Monthly))
+        val filter = spaces.addTask(home.id, "Replace the water filter", categoryKey = "maintenance", categoryLabel = "Maintenance")
+        container.todo.setCompleted(filter.id, true)
+        val year = spaces.enable("my_year", "My Year"); spaces.completeOnboarding(year.id)
+        listOf(-200L, -120L, -60L, 10L).forEachIndexed { i, days ->
+            val t = spaces.addTask(year.id, listOf("Spring hike", "Book summer flights", "Autumn city trip", "Winter market")[i], dueDate = today.plusDays(days))
+            if (i < 2) container.todo.setCompleted(t.id, true)
+        }
+        spaces.addItem(year.id, com.alondra1.app.domain.SpaceItemType.GOAL, "Learn to swim", year = today.year)
+        spaces.addItem(year.id, com.alondra1.app.domain.SpaceItemType.REFLECTION, "", body = "A calm start to the year.", year = today.year, month = today.monthValue)
+        spaces.enable("goals", "Goals")
+        Unit
+    }
+
     /** Seeds the dataset, opens the screen, then checks it in each theme (the theme changes in place, as in Settings). */
     private fun screen(name: String, open: () -> Unit) {
         SyntheticDataset.seed(container, note = true)

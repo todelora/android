@@ -70,6 +70,10 @@ class TagRepository(
     suspend fun delete(id: String) {
         val now = time.now()
         val tag = tags.get(id)?.takeIf { it.deletedUtc == null } ?: return
+        // A Space's tag (or category tag) can't be deleted while the Space exists, as in the cloud (TAG_IN_USE).
+        if (db.spaces().configs().any { it.tagId == id || com.alondra1.app.domain.SpaceCategoryRef.parse(it.categoriesJson).any { c -> c.tagId == id } }) {
+            throw TagException("A Space uses this tag. Delete the Space first, or rename the tag.")
+        }
         db.withTransaction {
             tags.linksOf(id).forEach { tags.putLink(it.copy(deletedUtc = now)) }
             tags.put(tag.copy(deletedUtc = now, modifiedUtc = now))

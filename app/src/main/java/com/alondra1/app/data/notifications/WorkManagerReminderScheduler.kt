@@ -96,9 +96,12 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 val reminderId = inputData.getString(WorkManagerReminderScheduler.KEY_REMINDER)
                 val current = com.alondra1.app.domain.TaskJson.reminders(task.remindersJson).firstOrNull { it.id == reminderId }
                 if (task.completed || task.deletedUtc != null || current?.at?.toString() != at) return Result.success()
-                Notifications.show(applicationContext, Notifications.CHANNEL_TASKS, (id + reminderId).hashCode(), task.title,
-                    task.dueDate?.let { "Due " + it.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)) },
-                    "alondra1://task/$id", private)
+                // A task in a sensitive Space (Health, BL-091) never shows its text in the notification.
+                val sensitive = com.alondra1.app.domain.SpaceRules.isSensitive(id, container.db.spaces().configs(), container.db.tags().assigned())
+                Notifications.show(applicationContext, Notifications.CHANNEL_TASKS, (id + reminderId).hashCode(),
+                    if (sensitive) Notifications.GENERIC_TASK_TITLE else task.title,
+                    if (sensitive) null else task.dueDate?.let { "Due " + it.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)) },
+                    "alondra1://task/$id", private || sensitive)
             }
             WorkManagerReminderScheduler.KIND_EVENT -> {
                 val event = container.db.events().get(id) ?: return Result.success()

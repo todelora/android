@@ -180,6 +180,8 @@ class SyncEngine(
             db.events().all().filter { it.serverVersion == null && it.id !in remoteIds["event"].orEmpty() }.forEach { enqueue(EntityType.EVENT, it.id) }
             db.tags().active().filter { it.serverVersion == null && it.id !in remoteIds["tag"].orEmpty() }.forEach { enqueue(EntityType.TAG, it.id) }
             db.tags().assigned().filter { it.serverVersion == null && it.id !in remoteIds["tag_link"].orEmpty() }.forEach { enqueue(EntityType.TAG_LINK, it.id) }
+            db.spaces().configs().filter { it.serverVersion == null && it.id !in remoteIds["space_config"].orEmpty() }.forEach { enqueue(EntityType.SPACE_CONFIG, it.id) }
+            db.spaces().items().filter { it.serverVersion == null && it.id !in remoteIds["space_item"].orEmpty() }.forEach { enqueue(EntityType.SPACE_ITEM, it.id) }
             session.setCursor(cursor)
         }
     }
@@ -275,9 +277,13 @@ class SyncEngine(
         return _status.value
     }
 
-    /** Parents first; tags after everything they can label, links last. */
+    /**
+     * Parents first; tags after everything they can label, links after tags; Space configurations after their tags and
+     * Space items after their configurations and tasks (the cloud's bootstrap order, backend ADR 0010). Every other
+     * resource type (settings, and kinds a later version adds) is ignored here while the cursor moves on.
+     */
     private val typeOrder = listOf(EntityType.LIST_GROUP.wire, EntityType.TASK_LIST.wire, EntityType.TASK.wire, EntityType.NOTE_FOLDER.wire, EntityType.NOTE.wire, EntityType.EVENT.wire,
-        EntityType.TAG.wire, EntityType.TAG_LINK.wire)
+        EntityType.TAG.wire, EntityType.TAG_LINK.wire, EntityType.SPACE_CONFIG.wire, EntityType.SPACE_ITEM.wire)
 
     private fun isTag(type: String) = type == EntityType.TAG.wire || type == EntityType.TAG_LINK.wire
 
@@ -409,6 +415,8 @@ class SyncEngine(
             EntityType.EVENT.wire -> db.events().get(row.entityId)?.let { Quad(WireMapper.event(it), null, it.serverVersion, it.deletedUtc != null) }
             EntityType.TAG.wire -> db.tags().get(row.entityId)?.let { Quad(WireMapper.tag(it), it.remoteJson, it.serverVersion, it.deletedUtc != null) }
             EntityType.TAG_LINK.wire -> db.tags().link(row.entityId)?.let { Quad(WireMapper.tagLink(it), it.remoteJson, it.serverVersion, it.deletedUtc != null) }
+            EntityType.SPACE_CONFIG.wire -> db.spaces().config(row.entityId)?.let { Quad(WireMapper.spaceConfig(it), it.remoteJson, it.serverVersion, it.deletedUtc != null) }
+            EntityType.SPACE_ITEM.wire -> db.spaces().item(row.entityId)?.let { Quad(WireMapper.spaceItem(it), it.remoteJson, it.serverVersion, it.deletedUtc != null) }
             else -> null
         } ?: return null
         val auto = autoResolve && row.entityType == EntityType.TASK.wire
@@ -468,10 +476,32 @@ class SyncEngine(
                     db.tasks().get(row.entityId)?.deletedUtc == null) enqueue(EntityType.TASK, row.entityId)
             }
             "conflict" -> db.withTransaction {
+                val code = result["code"]?.jsonPrimitive?.contentOrNull
+                if (row.entityType == EntityType.SPACE_CONFIG.wire && spaceConflict(row, code, result["current"] as? JsonObject,
+                        result["current_deleted"]?.jsonPrimitive?.booleanOrNull == true)) {
+                    sync.complete(row.entityType, row.entityId, row.mutationId)
+                    return@withTransaction
+                }
                 keepBoth(row, result["current"] as? JsonObject, result["current_deleted"]?.jsonPrimitive?.booleanOrNull == true)
                 sync.complete(row.entityType, row.entityId, row.mutationId)
             }
             else -> {
+                // A tag that a Space (made on another device) still uses: the cloud kept it, so it comes back here.
+                if (row.entityType == EntityType.TAG.wire && result["code"]?.jsonPrimitive?.contentOrNull == "TAG_IN_USE") {
+                    db.withTransaction {
+                        restoreTag(row.entityId)
+                        sync.addIssue(SyncIssueEntity(entityType = row.entityType, entityId = row.entityId, title = titleOf(row.entityType, row.entityId),
+                            message = "Not deleted: a Space uses this tag. Delete or change the Space first, or rename the tag.", createdUtc = time.now().toEpochMilli()))
+                        sync.complete(row.entityType, row.entityId, row.mutationId)
+                    }
+                    return
+                }
+                // A Space whose tag the cloud refused as a duplicate name: after the pull the tag merges into the cloud's
+                // tag, the Space is pointed at it and sent again. Nothing for the user to do.
+                if (row.entityType == EntityType.SPACE_CONFIG.wire && result["code"]?.jsonPrimitive?.contentOrNull == "INVALID_REFERENCE" &&
+                    db.spaces().config(row.entityId)?.let { db.tags().get(it.tagId)?.serverVersion == null } == true) {
+                    sync.complete(row.entityType, row.entityId, row.mutationId); return
+                }
                 // Tags: a second tag with a name the cloud already has (merged into the cloud's tag after the pull), or a
                 // link to a tag or item that is gone. Nothing for the user to do, so no sync issue.
                 if (isTag(row.entityType)) { sync.complete(row.entityType, row.entityId, row.mutationId); return }
@@ -517,6 +547,8 @@ class SyncEngine(
         EntityType.NOTE_FOLDER.wire -> db.noteFolders().get(id)?.name
         EntityType.EVENT.wire -> db.events().get(id)?.title
         EntityType.TAG.wire -> db.tags().get(id)?.name
+        EntityType.SPACE_CONFIG.wire -> db.spaces().config(id)?.let { it.name ?: com.alondra1.app.domain.SpaceTemplates.englishName(it.template) }
+        EntityType.SPACE_ITEM.wire -> db.spaces().item(id)?.title?.ifBlank { null } ?: "Space entry"
         else -> null
     } ?: "Item"
 
@@ -566,7 +598,13 @@ class SyncEngine(
                 enqueue(EntityType.EVENT, copyId)
             }
             EntityType.TASK_LIST.wire, EntityType.NOTE_FOLDER.wire -> Unit // containers: the server version wins below; contents keep their ids
-            EntityType.TAG.wire, EntityType.TAG_LINK.wire -> report = false // the cloud's state is shown, without an issue
+            EntityType.TAG.wire, EntityType.TAG_LINK.wire, EntityType.SPACE_CONFIG.wire -> report = false // the cloud's state is shown, without an issue
+            // A Space entry (a goal, a reflection) edited on two devices: the other version is shown, this one is kept as a copy.
+            EntityType.SPACE_ITEM.wire -> db.spaces().item(row.entityId)?.takeIf { it.deletedUtc == null }?.let {
+                db.spaces().putItem(it.copy(id = copyId, title = if (it.title.isBlank()) it.title else (it.title + " (conflict copy)").take(200),
+                    serverVersion = null, remoteJson = null, createdUtc = now, modifiedUtc = now))
+                enqueue(EntityType.SPACE_ITEM, copyId)
+            }
         }
         if (current != null && !currentDeleted) applyRecord(row.entityType, current, force = true)
         if (currentDeleted) tombstone(row.entityType, row.entityId)
@@ -656,6 +694,8 @@ class SyncEngine(
             EntityType.EVENT.wire -> db.events().get(id)?.let { db.events().put(it.copy(serverVersion = version)) }
             EntityType.TAG.wire -> db.tags().get(id)?.let { db.tags().put(it.copy(serverVersion = version, remoteJson = (record["tag"] as? JsonObject)?.toString())) }
             EntityType.TAG_LINK.wire -> db.tags().link(id)?.let { db.tags().putLink(it.copy(serverVersion = version, remoteJson = (record["tag_link"] as? JsonObject)?.toString())) }
+            EntityType.SPACE_CONFIG.wire -> db.spaces().config(id)?.let { db.spaces().putConfig(it.copy(serverVersion = version, remoteJson = (record["space_config"] as? JsonObject)?.toString())) }
+            EntityType.SPACE_ITEM.wire -> db.spaces().item(id)?.let { db.spaces().putItem(it.copy(serverVersion = version, remoteJson = (record["space_item"] as? JsonObject)?.toString())) }
         }
     }
 
@@ -709,6 +749,18 @@ class SyncEngine(
                 if (!force && local?.serverVersion != null && local.serverVersion >= version) return
                 db.tags().putLink(WireMapper.tagLinkFrom(o, version))
             }
+            EntityType.SPACE_CONFIG.wire -> (record["space_config"] as? JsonObject)?.let { o ->
+                val local = db.spaces().config(o["id"]!!.jsonPrimitive.content)
+                if (!force && local?.serverVersion != null && local.serverVersion >= version) return
+                db.spaces().putConfig(WireMapper.spaceConfigFrom(o, version))
+                // The same Space enabled here before this device synced (bootstrap): adopt the cloud's tags.
+                if (local != null && local.serverVersion == null && local.deletedUtc == null) adoptSpaceTags(local, o)
+            }
+            EntityType.SPACE_ITEM.wire -> (record["space_item"] as? JsonObject)?.let { o ->
+                val local = db.spaces().item(o["id"]!!.jsonPrimitive.content)
+                if (!force && local?.serverVersion != null && local.serverVersion >= version) return
+                db.spaces().putItem(WireMapper.spaceItemFrom(o, version))
+            }
         }
     }
 
@@ -733,7 +785,82 @@ class SyncEngine(
             EntityType.EVENT.wire -> db.events().get(id)?.let { db.events().put(it.copy(deletedUtc = now)); reminders.cancelEvent(id) }
             EntityType.TAG.wire -> db.tags().get(id)?.let { db.tags().put(it.copy(deletedUtc = now)) } // its links arrive as deletes too
             EntityType.TAG_LINK.wire -> db.tags().link(id)?.let { db.tags().putLink(it.copy(deletedUtc = now)) }
+            // Deleting a Space deletes its items (the cloud sends their deletes too); tags, links and tasks stay.
+            EntityType.SPACE_CONFIG.wire -> db.spaces().config(id)?.let { c ->
+                db.spaces().putConfig(c.copy(deletedUtc = now, pinned = false))
+                db.spaces().itemsOf(id).forEach { db.spaces().putItem(it.copy(deletedUtc = now)) }
+            }
+            EntityType.SPACE_ITEM.wire -> db.spaces().item(id)?.let { i ->
+                db.spaces().putItem(i.copy(deletedUtc = now))
+                // A goal's milestones and a metric's measurements go with it.
+                db.spaces().itemsOf(i.spaceId).filter { it.parentId == id }.forEach { db.spaces().putItem(it.copy(deletedUtc = now)) }
+            }
         }
+    }
+
+    private fun spaceConfig(o: JsonObject?) = o?.get("space_config") as? JsonObject
+
+    /**
+     * A Space configuration the cloud answered with a conflict. ALREADY_EXISTS: the same Space was enabled on another
+     * device (derived id sp_<template>); this device adopts the cloud's copy and moves its task links from its own tag
+     * to the cloud's tag (and category tags by key), so nothing is duplicated. A conflict because the cloud deleted the
+     * Space while it was enabled again here: it is sent again as a create, which the cloud revives. True when handled.
+     */
+    private suspend fun spaceConflict(row: OutboxEntity, code: String?, current: JsonObject?, currentDeleted: Boolean): Boolean {
+        val local = db.spaces().config(row.entityId) ?: return false
+        if (currentDeleted || code == "NOT_FOUND") {
+            if (local.deletedUtc != null) { tombstone(row.entityType, row.entityId); return true }
+            db.spaces().putConfig(local.copy(serverVersion = null, remoteJson = null))
+            enqueue(EntityType.SPACE_CONFIG, local.id)
+            return true
+        }
+        if (code != "ALREADY_EXISTS" || current == null) return false
+        val server = spaceConfig(current) ?: return false
+        db.spaces().putConfig(WireMapper.spaceConfigFrom(server, current["version"]?.jsonPrimitive?.longOrNull ?: return false))
+        adoptSpaceTags(local, server)
+        return true
+    }
+
+    /** This device's never-synced copy of a Space gives way to the cloud's: its task links follow the cloud's tags. */
+    private suspend fun adoptSpaceTags(local: com.alondra1.app.data.local.SpaceConfigEntity, server: JsonObject) {
+        val serverTag = (server["tagId"] as? JsonPrimitive)?.contentOrNull ?: return
+        if (serverTag != local.tagId) moveLinks(local.tagId, serverTag)
+        val serverCategories = (server["categories"] as? JsonArray).orEmpty().mapNotNull { c ->
+            val o = c as? JsonObject ?: return@mapNotNull null
+            val key = (o["key"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val tag = (o["tagId"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            key to tag
+        }.toMap()
+        com.alondra1.app.domain.SpaceCategoryRef.parse(local.categoriesJson).forEach { mine ->
+            serverCategories[mine.key]?.takeIf { it != mine.tagId }?.let { moveLinks(mine.tagId, it) }
+        }
+    }
+
+    /** Moves every assigned link of one tag to another (derived link ids, so other devices converge on the same links). */
+    private suspend fun moveLinks(from: String, to: String) {
+        val now = time.now()
+        for (link in db.tags().linksOf(from)) {
+            if (!link.removed) {
+                val id = com.alondra1.app.domain.TagRules.linkId(to, link.objectType, link.objectRef)
+                val existing = db.tags().link(id)?.takeIf { it.deletedUtc == null }
+                if (existing == null || existing.removed) {
+                    db.tags().putLink(existing?.copy(removed = false, modifiedUtc = now)
+                        ?: link.copy(id = id, tagId = to, removed = false, createdUtc = now, modifiedUtc = now, serverVersion = null, remoteJson = null))
+                    enqueue(EntityType.TAG_LINK, id)
+                }
+            }
+            // A link the cloud never had simply goes; one it has is unassigned (removed), as unassigning always is.
+            if (link.serverVersion == null) db.tags().putLink(link.copy(deletedUtc = now))
+            else if (!link.removed) { db.tags().putLink(link.copy(removed = true, modifiedUtc = now)); enqueue(EntityType.TAG_LINK, link.id) }
+        }
+    }
+
+    /** The cloud refused to delete the tag (TAG_IN_USE): the tag and the links deleted with it come back. */
+    private suspend fun restoreTag(id: String) {
+        val tag = db.tags().get(id) ?: return
+        val deleted = tag.deletedUtc ?: return
+        db.tags().allLinksOf(id).filter { it.deletedUtc == deleted }.forEach { db.tags().putLink(it.copy(deletedUtc = null)) }
+        db.tags().put(tag.copy(deletedUtc = null))
     }
 
     /**
@@ -757,6 +884,15 @@ class SyncEngine(
                         }
                     }
                     db.tags().putLink(link.copy(deletedUtc = now))
+                }
+                // A Space that maps the duplicate (or uses it as a category) now maps the cloud's tag.
+                for (space in db.spaces().configs()) {
+                    val categories = com.alondra1.app.domain.SpaceCategoryRef.parse(space.categoriesJson)
+                    if (space.tagId != other.id && categories.none { it.tagId == other.id }) continue
+                    db.spaces().putConfig(space.copy(tagId = if (space.tagId == other.id) keeper.id else space.tagId,
+                        categoriesJson = com.alondra1.app.domain.SpaceCategoryRef.encode(categories.map { if (it.tagId == other.id) it.copy(tagId = keeper.id) else it }),
+                        modifiedUtc = now))
+                    enqueue(EntityType.SPACE_CONFIG, space.id)
                 }
                 db.tags().put(other.copy(deletedUtc = now))
             }

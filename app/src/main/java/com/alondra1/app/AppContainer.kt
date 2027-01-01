@@ -55,6 +55,8 @@ class AppContainer(
     val noteAssets = com.alondra1.app.data.repository.NoteAssets(db, assetsDir, time)
     val calendar = CalendarRepository(db, time, reminders, changes)
     val tags = com.alondra1.app.data.repository.TagRepository(db, time, changes)
+    /** Todelora Spaces (BL-091): dashboards over the same tasks, membership by tag. */
+    val spaces = com.alondra1.app.data.repository.SpaceRepository(db, time, changes, tags, todo)
     val search = SearchRepository(db)
     /** Plan for me; null without a cloud account. */
     val planning = cloud?.let { com.alondra1.app.data.repository.PlanningRepository(it.api, it.session, it.account) }
@@ -78,6 +80,8 @@ class AppContainer(
             db.maintenance().clearEvents()
             db.tags().clearLinks()
             db.tags().clearTags()
+            db.spaces().clearItems()
+            db.spaces().clearConfigs()
         }
         settings.clear()
         backgrounds.deleteAll()

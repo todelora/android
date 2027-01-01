@@ -13,8 +13,8 @@ import androidx.room.TypeConverters
 @Database(
     entities = [TaskListEntity::class, TaskEntity::class, NoteEntity::class, EventEntity::class, OutboxEntity::class, SyncIssueEntity::class,
         NoteFts::class, NoteFolderEntity::class, NoteAssetEntity::class, ListGroupEntity::class, CompletionRecordEntity::class,
-        TaskFileEntity::class, TagEntity::class, TagLinkEntity::class],
-    version = 8,
+        TaskFileEntity::class, TagEntity::class, TagLinkEntity::class, SpaceConfigEntity::class, SpaceItemEntity::class],
+    version = 9,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -31,6 +31,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun completions(): CompletionDao
     abstract fun taskFiles(): TaskFileDao
     abstract fun tags(): TagDao
+    abstract fun spaces(): SpaceDao
 
     companion object {
         const val NAME = "alondra1.db"
@@ -148,7 +149,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+        /** 8 -> 9: Todelora Spaces (BL-091): space configurations and space items. New tables only; existing data is untouched. */
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                listOf(
+                    "CREATE TABLE IF NOT EXISTS `space_configs` (`id` TEXT NOT NULL, `template` TEXT NOT NULL, `kind` TEXT, `name` TEXT, `tagId` TEXT NOT NULL, `categoriesJson` TEXT NOT NULL, `state` TEXT NOT NULL, `pinned` INTEGER NOT NULL, `position` REAL NOT NULL, `showProgress` INTEGER NOT NULL, `onboardingCompletedUtc` INTEGER, `createdUtc` INTEGER NOT NULL, `modifiedUtc` INTEGER NOT NULL, `deletedUtc` INTEGER, `serverVersion` INTEGER, `remoteJson` TEXT, PRIMARY KEY(`id`))",
+                    "CREATE INDEX IF NOT EXISTS `index_space_configs_deletedUtc` ON `space_configs` (`deletedUtc`)",
+                    "CREATE INDEX IF NOT EXISTS `index_space_configs_tagId` ON `space_configs` (`tagId`)",
+                    "CREATE TABLE IF NOT EXISTS `space_items` (`id` TEXT NOT NULL, `spaceId` TEXT NOT NULL, `itemType` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT, `parentId` TEXT, `taskIdsJson` TEXT NOT NULL, `categoryKey` TEXT, `periodYear` INTEGER, `periodQuarter` INTEGER, `periodMonth` INTEGER, `date` TEXT, `achievedUtc` INTEGER, `unit` TEXT, `target` REAL, `value` REAL, `trackConsistency` INTEGER NOT NULL, `carriedFromId` TEXT, `sourceKind` TEXT NOT NULL, `sourceRef` TEXT, `createdUtc` INTEGER NOT NULL, `modifiedUtc` INTEGER NOT NULL, `deletedUtc` INTEGER, `serverVersion` INTEGER, `remoteJson` TEXT, PRIMARY KEY(`id`))",
+                    "CREATE INDEX IF NOT EXISTS `index_space_items_deletedUtc` ON `space_items` (`deletedUtc`)",
+                    "CREATE INDEX IF NOT EXISTS `index_space_items_spaceId` ON `space_items` (`spaceId`)",
+                ).forEach(db::execSQL)
+            }
+        }
+
+        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
 
         fun build(context: Context, name: String? = NAME): AppDatabase {
             val builder = if (name == null) {

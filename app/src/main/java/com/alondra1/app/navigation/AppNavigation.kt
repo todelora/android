@@ -27,6 +27,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.TaskAlt
@@ -107,6 +109,10 @@ object Routes {
     const val MY_DAY = "myday"
     const val PLANNED = "planned"
     const val LISTS = "lists"
+    const val SPACES = "spaces"
+    /** One Todelora Space's dashboard (BL-091). */
+    const val SPACE = "space/{id}"
+    fun space(id: String) = "space/$id"
     /** A list or smart list opened from Lists: "v-<SmartView>" or "l-<list id>". */
     const val LIST = "list/{key}"
     fun list(selection: TodoSelection) = "list/" + when (selection) {
@@ -137,13 +143,14 @@ object Routes {
 private data class TopLevel(val tab: Tab, val label: String, val icon: ImageVector, val selectedIcon: ImageVector)
 
 /**
- * Exactly three primary destinations, in this order (Android UI spec §4; no standalone Notes or Mail: Todo-first desktop
- * spec §8). Outline icons; filled when selected.
+ * Four primary destinations, in this order (Android UI spec §4; Spaces is the fourth, BL-091; no standalone Notes or
+ * Mail: Todo-first desktop spec §8). My Day stays first and fixed. Outline icons; filled when selected.
  */
 private val TOP_LEVEL = listOf(
     TopLevel(Tab.MY_DAY, "My Day", Icons.Outlined.WbSunny, Icons.Filled.WbSunny),
     TopLevel(Tab.PLANNED, "Planned", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
     TopLevel(Tab.LISTS, "Lists", Icons.AutoMirrored.Outlined.List, Icons.AutoMirrored.Filled.List),
+    TopLevel(Tab.SPACES, "Spaces", Icons.Outlined.Dashboard, Icons.Filled.Dashboard),
 )
 
 /** Root composable: theme, first run, adaptive navigation. */
@@ -201,6 +208,11 @@ private fun AppScaffold(
     // While typing (composer, search), the bottom navigation steps aside so the field stays above the keyboard.
     val imeVisible = WindowInsets.isImeVisible
     val showBar = topLevel && !useRail && !imeVisible
+    val spaceConfigs by remember { container.spaces.observeConfigs() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pinnedSpaces = spaceConfigs.filter { it.pinned && it.state == "active" && com.alondra1.app.domain.SpaceTemplates.byId(it.template) != null }
+        .sortedBy { it.position }
+    val openSpace = backStack?.arguments?.getString("id")?.takeIf { route == Routes.SPACE }
+    val onPinnedSpace = openSpace != null && pinnedSpaces.any { it.id == openSpace }
 
     LaunchedEffect(newIntents) { newIntents.collect { nav.handleDeepLink(it) } }
 
@@ -228,13 +240,24 @@ private fun AppScaffold(
             if (useRail) {
                 NavigationRail(Modifier.testTag("navRail")) {
                     TOP_LEVEL.forEach { item ->
-                        val selected = route == item.tab.route || (route != null && belongsTo(route) == item.tab)
+                        val selected = route == item.tab.route || (route != null && belongsTo(route) == item.tab && !onPinnedSpace)
                         NavigationRailItem(
                             selected = selected,
                             onClick = { go(item.tab) },
                             icon = { Icon(if (selected) item.selectedIcon else item.icon, contentDescription = null) },
                             label = { Text(item.label) },
                             modifier = Modifier.testTag("tab:${item.label}"),
+                        )
+                    }
+                    // Pinned Spaces follow, in their order (space_config pinned / position); My Day stays first.
+                    pinnedSpaces.forEach { space ->
+                        val selected = onPinnedSpace && openSpace == space.id
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { nav.navigate(Routes.space(space.id)) { launchSingleTop = true } },
+                            icon = { Icon(com.alondra1.app.features.spaces.spaceIcon(space.template), contentDescription = null) },
+                            label = { com.alondra1.app.features.spaces.PinnedSpaceLabel(space) },
+                            modifier = Modifier.testTag("railSpace:${space.template}"),
                         )
                     }
                 }
@@ -247,7 +270,7 @@ private fun AppScaffold(
 }
 
 /**
- * The compact bottom navigation (spec §4): three equal tabs with icon and label, a subtle lavender pill behind the
+ * The compact bottom navigation (spec §4): four equal tabs with icon and label, a subtle lavender pill behind the
  * selected icon plus a bolder label (not color alone), a stable 64 dp height above the system navigation bar.
  */
 @Composable
@@ -292,6 +315,7 @@ private fun BottomBar(route: String?, onSelect: (Tab) -> Unit) {
 }
 
 private fun belongsTo(route: String): Tab? = when {
+    route.startsWith("space") -> Tab.SPACES
     route.startsWith("list") -> Tab.LISTS
     route.startsWith("task") -> Tab.MY_DAY
     route.startsWith("event") -> Tab.PLANNED
@@ -345,6 +369,16 @@ private fun AppNavHost(
                     else -> nav.navigate(Routes.list(it))
                 }
             }, onSearch = { nav.navigate(Routes.SEARCH) }, onSettings = { nav.navigate(Routes.SETTINGS) }, onCustomize = { nav.navigate(Routes.NAVIGATION) })
+        }
+        composable(Routes.SPACES) {
+            val vm: com.alondra1.app.features.spaces.SpacesViewModel = viewModel(key = "spaces") { com.alondra1.app.features.spaces.SpacesViewModel(container) }
+            com.alondra1.app.features.spaces.SpacesScreen(vm, onOpen = { nav.navigate(Routes.space(it)) },
+                onSearch = { nav.navigate(Routes.SEARCH) }, onSettings = { nav.navigate(Routes.SETTINGS) })
+        }
+        composable(Routes.SPACE, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val id = entry.arguments?.getString("id").orEmpty()
+            val vm: com.alondra1.app.features.spaces.SpacesViewModel = viewModel(key = "space-$id") { com.alondra1.app.features.spaces.SpacesViewModel(container) }
+            com.alondra1.app.features.spaces.SpaceDashboardScreen(vm, id, onBack = { nav.popBackStack() }, onOpenTask = { nav.navigate(Routes.task(it)) })
         }
         composable(Routes.LIST, arguments = listOf(navArgument("key") { type = NavType.StringType })) { entry ->
             val key = entry.arguments?.getString("key")

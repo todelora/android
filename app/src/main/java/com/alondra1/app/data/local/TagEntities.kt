@@ -78,6 +78,10 @@ interface TagDao {
     @Query("SELECT * FROM tag_links WHERE deletedUtc IS NULL AND tagId = :tagId")
     suspend fun linksOf(tagId: String): List<TagLinkEntity>
 
+    /** Every link of the tag, deleted ones too (restoring a tag the cloud kept). */
+    @Query("SELECT * FROM tag_links WHERE tagId = :tagId")
+    suspend fun allLinksOf(tagId: String): List<TagLinkEntity>
+
     @Query("DELETE FROM tags") suspend fun clearTags()
     @Query("DELETE FROM tag_links") suspend fun clearLinks()
 }
