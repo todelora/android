@@ -13,8 +13,8 @@ import androidx.room.TypeConverters
 @Database(
     entities = [TaskListEntity::class, TaskEntity::class, NoteEntity::class, EventEntity::class, OutboxEntity::class, SyncIssueEntity::class,
         NoteFts::class, NoteFolderEntity::class, NoteAssetEntity::class, ListGroupEntity::class, CompletionRecordEntity::class,
-        TaskFileEntity::class, TagEntity::class, TagLinkEntity::class, SpaceConfigEntity::class, SpaceItemEntity::class],
-    version = 9,
+        TaskFileEntity::class, TagEntity::class, TagLinkEntity::class, SpaceConfigEntity::class, SpaceItemEntity::class, HeldEntity::class],
+    version = 10,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -163,7 +163,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+        /** 9 -> 10: changes held back by a plan limit (backend PLAN-LIM-01, `sync_held`). New table only. */
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `sync_held` (`entityType` TEXT NOT NULL, `entityId` TEXT NOT NULL, `code` TEXT NOT NULL, `limitTasks` INTEGER, `limitBytes` INTEGER, `usedTasks` INTEGER, `usedBytes` INTEGER, `createdUtc` INTEGER NOT NULL, PRIMARY KEY(`entityType`, `entityId`))")
+            }
+        }
+
+        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
 
         fun build(context: Context, name: String? = NAME): AppDatabase {
             val builder = if (name == null) {

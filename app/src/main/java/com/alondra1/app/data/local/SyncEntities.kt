@@ -42,6 +42,24 @@ data class SyncIssueEntity(
     val copyId: String? = null,
 )
 
+/**
+ * A change the cloud refused because a limit was reached (schema 10): `LIMIT_REACHED` (hosted tasks, or a technical
+ * cap) or `STORAGE_QUOTA_EXCEEDED` (hosted storage), backend PLAN-LIM-01. The item stays on this device and is not
+ * sent again at every sync: it is queued again only when `GET /v1/me/entitlements` shows that the plan's limits
+ * changed or that usage went down since it was refused (the `limit*` and `used*` columns, null when unknown).
+ */
+@Entity(tableName = "sync_held", primaryKeys = ["entityType", "entityId"])
+data class HeldEntity(
+    val entityType: String,
+    val entityId: String,
+    val code: String,
+    val limitTasks: Long? = null,
+    val limitBytes: Long? = null,
+    val usedTasks: Long? = null,
+    val usedBytes: Long? = null,
+    val createdUtc: Long,
+)
+
 @Dao
 interface SyncDao {
     @Query("SELECT * FROM sync_outbox ORDER BY seq")
@@ -64,6 +82,18 @@ interface SyncDao {
 
     @Query("DELETE FROM sync_outbox")
     suspend fun clearOutbox()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun hold(row: HeldEntity)
+
+    @Query("SELECT * FROM sync_held ORDER BY createdUtc")
+    suspend fun held(): List<HeldEntity>
+
+    @Query("DELETE FROM sync_held WHERE entityType = :type AND entityId = :id")
+    suspend fun release(type: String, id: String)
+
+    @Query("SELECT COUNT(*) FROM sync_issues WHERE entityType = :type AND entityId = :id AND message = :message")
+    suspend fun sameIssues(type: String, id: String, message: String): Int
 
     @Insert
     suspend fun addIssue(issue: SyncIssueEntity)

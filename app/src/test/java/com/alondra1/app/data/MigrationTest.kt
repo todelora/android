@@ -161,4 +161,17 @@ class MigrationTest {
         assertEquals(0, db.spaces().items().size)
         db.close()
     }
+
+    @Test fun version9To10AddsHeldChangesAndKeepsTheOutbox() = runBlocking<Unit> {
+        val name = "migration-9-10.db"
+        helper.createDatabase(name, 9).apply {
+            execSQL("INSERT INTO sync_outbox (seq, entityType, entityId, mutationId, attempted, createdUtc, editsJson) VALUES (1, 'task', 't1', 'm1', 0, 5, NULL)")
+            close()
+        }
+        helper.runMigrationsAndValidate(name, 10, true, *AppDatabase.MIGRATIONS)
+        val db = Room.databaseBuilder(TestSupport.context(), AppDatabase::class.java, name).addMigrations(*AppDatabase.MIGRATIONS).allowMainThreadQueries().build()
+        assertEquals("m1", db.sync().outbox().single().mutationId)
+        assertEquals(0, db.sync().held().size)
+        db.close()
+    }
 }

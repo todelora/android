@@ -47,6 +47,13 @@ const val OTHER_ACCOUNT = "The tasks on this phone were synced with another acco
 const val PLAN_MESSAGE = "Cloud Sync isn't available for this space yet. Your data stays on this device; Todelora tries again later."
 const val READ_ONLY_MESSAGE = "The plan ended: cloud data is read-only. New changes stay on this device."
 
+/** Codes of a reached limit (backend PLAN-LIM-01 and the technical caps): the change is held, not retried at every sync. */
+const val LIMIT_REACHED = "LIMIT_REACHED"
+const val STORAGE_QUOTA_EXCEEDED = "STORAGE_QUOTA_EXCEEDED"
+
+/** `sync_held` entity type of a task whose file the cloud had no room for (the task itself still syncs). */
+const val HELD_TASK_FILE = "task_file"
+
 data class MergePreview(val localTasks: Int, val localLists: Int, val localNotes: Int, val localEvents: Int, val cloudObjects: Long?)
 
 /**
@@ -87,6 +94,10 @@ class SyncEngine(
     private var pullAgain = false
     /** Mutation ids sent in the current push with conflict_policy auto. */
     private val autoSent = mutableSetOf<String>()
+    /** The space of the current run, and its entitlements once a limit refused something in it (asked at most once). */
+    private var runTenant: String? = null
+    private var runEntitlements: com.alondra1.app.auth.Entitlements? = null
+    private var runEntitlementsAsked = false
 
     /** Tasks on this phone that no cloud has yet (made without an account, or before sync started). */
     suspend fun unsyncedTaskCount(): Int = db.tasks().all().count { it.serverVersion == null }
@@ -267,6 +278,9 @@ class SyncEngine(
                 set(SyncState.SYNCING)
                 pullAgain = false
                 autoSent.clear()
+                runTenant = s.tenantId
+                releaseHeld(s.tenantId)
+                runEntitlements = null; runEntitlementsAsked = false
                 push(s.tenantId)
                 pull(s.tenantId)
                 // After the space's data is here: claim Private Spaces (BL-094); a Space provisioned here arrives now.
@@ -280,7 +294,13 @@ class SyncEngine(
                 if (sync.outbox().any { !it.attempted }) push(s.tenantId)
                 if (pullAgain) { pullAgain = false; pull(s.tenantId) } // a sync_hint arrived after this run's pull
                 val issues = sync.outbox().size
-                set(SyncState.SYNCED, if (issues > 0) "$issues changes still waiting" else null, synced = true)
+                val held = sync.held().size
+                set(SyncState.SYNCED, when {
+                    issues > 0 -> "$issues changes still waiting"
+                    held == 1 -> "1 change is kept on this device until there is room in the cloud (see Sync issues)."
+                    held > 1 -> "$held changes are kept on this device until there is room in the cloud (see Sync issues)."
+                    else -> null
+                }, synced = true)
             } catch (e: ApiException) {
                 fail(e)
             }
@@ -366,8 +386,8 @@ class SyncEngine(
         for (row in pending) {
             val mutation = mutationFor(row)
             if (mutation == null) { sync.complete(row.entityType, row.entityId, row.mutationId); continue }
-            if (row.entityType == EntityType.NOTE.wire) uploadAssets(tenantId, mutation)
-            if (row.entityType == EntityType.TASK.wire) uploadTaskFiles(tenantId, mutation)
+            if (row.entityType == EntityType.NOTE.wire && !uploadAssets(tenantId, row, mutation)) { sync.complete(row.entityType, row.entityId, row.mutationId); continue }
+            if (row.entityType == EntityType.TASK.wire) uploadTaskFiles(tenantId, row, mutation)
             val size = mutation.toString().toByteArray().size
             // Requests stay below the server's 8 MiB limit: rich notes can be large.
             if (batch.isNotEmpty() && (batch.size >= 100 || batchBytes + size > MAX_PUSH_BYTES)) { send(tenantId, batch); batch.clear(); batchBytes = 0 }
@@ -390,17 +410,31 @@ class SyncEngine(
         }
     }
 
-    /** Pictures go up before the note that uses them; content-addressed, so a picture already in the cloud is not resent. */
-    private suspend fun uploadAssets(tenantId: String, mutation: JsonObject) {
-        val store = assets ?: return
-        val note = (mutation["resource"] ?: mutation["changes"]) as? JsonObject ?: return
-        (note["assets"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }.forEach { sha ->
-            val (asset, bytes) = store.read(sha) ?: return@forEach
-            if (asset.uploaded) return@forEach
-            api.putBytes("/v1/note-assets/$sha", bytes, asset.mimeType, tenantId)
+    /**
+     * Pictures go up before the note that uses them; content-addressed, so a picture already in the cloud is not resent.
+     * False when the cloud has no room for a picture (507 STORAGE_QUOTA_EXCEEDED): the note and the picture stay on this
+     * device, the note is not sent, and it is held until there is room ([releaseHeld]) instead of retried at every sync.
+     */
+    private suspend fun uploadAssets(tenantId: String, row: OutboxEntity, mutation: JsonObject): Boolean {
+        val store = assets ?: return true
+        val note = (mutation["resource"] ?: mutation["changes"]) as? JsonObject ?: return true
+        for (sha in (note["assets"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }) {
+            val (asset, bytes) = store.read(sha) ?: continue
+            if (asset.uploaded) continue
+            try {
+                api.putBytes("/v1/note-assets/$sha", bytes, asset.mimeType, tenantId)
+            } catch (e: ApiException) {
+                if (!isNoRoom(e)) throw e
+                refusedByLimit(row.entityType, row.entityId, STORAGE_QUOTA_EXCEEDED, e.body?.get("limit")?.jsonPrimitive?.contentOrNull,
+                    e.message, about = "A picture in this note was not uploaded")
+                return false
+            }
             db.noteAssets().markUploaded(sha)
         }
+        return true
     }
+
+    private fun isNoRoom(e: ApiException) = e.code == STORAGE_QUOTA_EXCEEDED || e.status == 507
 
     /**
      * Files attached to a task go up before the task that lists them, so another device that sees the attachment can
@@ -408,7 +442,7 @@ class SyncEngine(
      * whole. A file the server refuses for good (too large, no room) is marked failed and the task still syncs; the
      * user sees why on the task. Bytes are never put into the task JSON.
      */
-    private suspend fun uploadTaskFiles(tenantId: String, mutation: JsonObject) {
+    private suspend fun uploadTaskFiles(tenantId: String, row: OutboxEntity, mutation: JsonObject) {
         val store = taskFiles ?: return
         val task = (mutation["resource"] ?: mutation["changes"]) as? JsonObject ?: return
         val attachments = (task["attachments"] as? JsonArray) ?: return
@@ -421,6 +455,14 @@ class SyncEngine(
                 api.putBytes("/v1/task-files/$sha", bytes, "application/octet-stream", tenantId)
                 db.taskFiles().markUploaded(sha)
             } catch (e: ApiException) {
+                // No room in the cloud (507 STORAGE_QUOTA_EXCEEDED): the file stays here and is not retried at every sync;
+                // the task is held and sent again with the file when there is room ([releaseHeld]).
+                if (isNoRoom(e)) {
+                    db.taskFiles().markFailed(sha, e.message ?: "There is no room in the cloud for this file.")
+                    refusedByLimit(HELD_TASK_FILE, row.entityId, STORAGE_QUOTA_EXCEEDED, e.body?.get("limit")?.jsonPrimitive?.contentOrNull,
+                        e.message, about = "A file on this task was not uploaded")
+                    continue
+                }
                 // 408 UPLOAD_INCOMPLETE: the transfer broke off; retried like 429/503, never a permanent failure.
                 if (e.isNetwork || e.status == 401 || e.status == 403 || e.status >= 500 || e.status == 429 || e.status == 408) throw e
                 db.taskFiles().markFailed(sha, e.message ?: "The file could not be uploaded.")
@@ -540,6 +582,7 @@ class SyncEngine(
                 (result["record"] as? JsonObject)?.let { applyRecord(row.entityType, it, force = true) }
                     ?: markDeletedSynced(row.entityType, row.entityId)
                 sync.complete(row.entityType, row.entityId, row.mutationId)
+                sync.release(row.entityType, row.entityId)
                 sentCompletions.remove(row.mutationId)?.let { db.completions().markSent(it) }
                 // More completions waiting (offline completions, or the task was created and completed before its first
                 // sync): send the next one with another change.
@@ -576,6 +619,13 @@ class SyncEngine(
                 // Tags: a second tag with a name the cloud already has (merged into the cloud's tag after the pull), or a
                 // link to a tag or item that is gone. Nothing for the user to do, so no sync issue.
                 if (isTag(row.entityType)) { sync.complete(row.entityType, row.entityId, row.mutationId); return }
+                val code = result["code"]?.jsonPrimitive?.contentOrNull
+                if (code == LIMIT_REACHED || code == STORAGE_QUOTA_EXCEEDED) {
+                    sync.complete(row.entityType, row.entityId, row.mutationId)
+                    refusedByLimit(row.entityType, row.entityId, code, result["limit"]?.jsonPrimitive?.contentOrNull,
+                        result["message"]?.jsonPrimitive?.contentOrNull)
+                    return
+                }
                 val message = result["message"]?.jsonPrimitive?.contentOrNull ?: "The cloud did not accept this change."
                 sync.addIssue(SyncIssueEntity(entityType = row.entityType, entityId = row.entityId, title = titleOf(row.entityType, row.entityId),
                     message = "Not synced: $message It is still on this device.", createdUtc = time.now().toEpochMilli()))
@@ -600,6 +650,7 @@ class SyncEngine(
             record != null -> applyRecord(row.entityType, record, force = true)
         }
         sync.complete(row.entityType, row.entityId, row.mutationId)
+        sync.release(row.entityType, row.entityId)
         sentCompletions.remove(row.mutationId)?.let { db.completions().markSent(it) }
         if (deleted) {
             // Nothing more can be sent for a deleted task; a newer local entry would only be dropped by the server.
@@ -608,6 +659,86 @@ class SyncEngine(
             enqueue(EntityType.TASK, row.entityId)
         }
         Unit
+    }
+
+    // ------------------------------------------------------------------------------------------- limits (PLAN-LIM-01)
+
+    /**
+     * The cloud refused a change because a limit was reached: a plan limit of hosted data (Free: 10,000 tasks, 50 MB;
+     * `limit` hosted_tasks or hosted_bytes) or a technical cap. The item stays on this device, the server's message is
+     * shown under Sync issues (once), and the item is held with the current usage instead of being sent again at every
+     * sync. REST errors name a plan limit in `error.limit`; a push result may not, so a new task refused while the plan's
+     * task limit is reached, and any hosted-storage refusal of a record, counts as the plan limit too.
+     */
+    private suspend fun refusedByLimit(type: String, id: String, code: String, limit: String?, serverMessage: String?, about: String? = null) {
+        val e = entitlementsOfRun()
+        val plan = when {
+            limit == "hosted_tasks" || limit == "hosted_bytes" -> true
+            limit != null -> false
+            // A record: only the plan limits its bytes. An upload without `limit` hit the per-space picture or file quota.
+            code == STORAGE_QUOTA_EXCEEDED -> about == null
+            else -> type == EntityType.TASK.wire && e?.limitTasks != null && (e.usedTasks ?: 0) >= e.limitTasks
+        }
+        val reason = serverMessage?.trim()?.ifBlank { null }?.let { if (it.endsWith(".")) it else "$it." } ?: when {
+            code == LIMIT_REACHED && plan -> "Your plan keeps up to ${e?.limitTasks?.let { java.text.NumberFormat.getIntegerInstance().format(it) } ?: "a limited number of"} tasks in the cloud."
+            code == LIMIT_REACHED -> "The cloud has reached its limit for this kind of item."
+            else -> "There is no room left in the cloud."
+        }
+        val tail = if (plan) " It stays on this device and syncs when there is room: deleting tasks, notes or pictures you no longer need frees room."
+            else " It is still on this device."
+        val message = (about?.let { "$it: " } ?: "Not synced: ") + reason + tail
+        db.withTransaction {
+            sync.hold(com.alondra1.app.data.local.HeldEntity(type, id, code, e?.limitTasks, e?.limitBytes, e?.usedTasks, e?.usedBytes, time.now().toEpochMilli()))
+            val issueType = if (type == HELD_TASK_FILE) EntityType.TASK.wire else type
+            if (sync.sameIssues(issueType, id, message) == 0) sync.addIssue(SyncIssueEntity(entityType = issueType, entityId = id,
+                title = titleOf(issueType, id), message = message, createdUtc = time.now().toEpochMilli()))
+        }
+    }
+
+    /** The space's entitlements (limits and usage), asked once per run and only when needed; null when unavailable. */
+    private suspend fun entitlementsOfRun(): com.alondra1.app.auth.Entitlements? {
+        if (!runEntitlementsAsked) {
+            runEntitlementsAsked = true
+            runEntitlements = runTenant?.let { fetchEntitlements(it) }
+        }
+        return runEntitlements
+    }
+
+    private suspend fun fetchEntitlements(tenantId: String) = try {
+        com.alondra1.app.auth.Entitlements.from(api.call("GET", "/v1/me/entitlements", tenant = tenantId))
+    } catch (e: ApiException) {
+        null
+    }
+
+    /**
+     * Held changes go back to the outbox when the cloud may have room for them: the plan's limits changed (another plan,
+     * or none), or usage went down since they were refused (something was deleted). Otherwise they stay held, so a
+     * space at its limit is asked once per sync for its entitlements and nothing is sent again. One that is still
+     * refused is held again with the new usage.
+     */
+    private suspend fun releaseHeld(tenantId: String) {
+        val held = sync.held()
+        if (held.isEmpty()) return
+        val e = fetchEntitlements(tenantId) ?: return
+        db.withTransaction {
+            held.filter { roomFor(it, e) }.forEach { h ->
+                sync.release(h.entityType, h.entityId)
+                if (h.entityType == HELD_TASK_FILE) {
+                    db.tasks().get(h.entityId)?.let { task ->
+                        com.alondra1.app.domain.TaskAttachments.parse(task.attachmentsJson).mapNotNull { it.sha256 }.forEach { db.taskFiles().clearError(it) }
+                        enqueue(EntityType.TASK, task.id)
+                    }
+                } else {
+                    EntityType.entries.firstOrNull { it.wire == h.entityType }?.let { enqueue(it, h.entityId) }
+                }
+            }
+        }
+    }
+
+    private fun roomFor(h: com.alondra1.app.data.local.HeldEntity, e: com.alondra1.app.auth.Entitlements): Boolean = when {
+        e.limitTasks != h.limitTasks || e.limitBytes != h.limitBytes -> true
+        h.usedTasks == null || h.usedBytes == null -> e.usedTasks != null || e.usedBytes != null // unknown then, known now: try once
+        else -> (e.usedTasks ?: Long.MAX_VALUE) < h.usedTasks || (e.usedBytes ?: Long.MAX_VALUE) < h.usedBytes
     }
 
     private suspend fun titleOf(type: String, id: String): String = when (type) {

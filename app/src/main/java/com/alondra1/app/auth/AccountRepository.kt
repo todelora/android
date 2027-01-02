@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -23,11 +24,24 @@ data class Entitlements(
     val archive: Boolean,
     val effectiveUntil: String?,
     val manageBilling: Boolean,
+    /**
+     * Plan limits of hosted data per owner in the space (backend PLAN-LIM-01, D-034, D-048): the Free plan has
+     * 10,000 tasks and 50,000,000 bytes; null means no plan limit is enforced (paid plans, older servers).
+     */
+    val limitTasks: Long? = null,
+    val limitBytes: Long? = null,
+    /** What counts towards those limits (`usage.hosted_tasks`, `usage.cloud_bytes`); null when the server does not say. */
+    val usedTasks: Long? = null,
+    val usedBytes: Long? = null,
 ) {
+    /** True when the plan limits hosted data (Free): Settings shows the usage only then. */
+    val hasHostedLimits get() = limitTasks != null || limitBytes != null
+
     companion object {
         fun from(o: JsonObject): Entitlements {
             val features = o["features"]?.jsonObject
             fun f(k: String) = features?.get(k)?.jsonPrimitive?.booleanOrNull == true
+            fun n(group: String, k: String) = (o[group] as? JsonObject)?.get(k)?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 }
             return Entitlements(
                 plan = o["plan"]?.jsonPrimitive?.contentOrNull ?: "free",
                 planName = o["plan_name"]?.jsonPrimitive?.contentOrNull ?: "Free",
@@ -35,6 +49,8 @@ data class Entitlements(
                 sync = f("sync"), syncWrite = f("sync_write"), archive = f("mail_archive"),
                 effectiveUntil = o["effective_until"]?.jsonPrimitive?.contentOrNull,
                 manageBilling = o["entitlements"]?.jsonArray?.any { it.jsonPrimitive.contentOrNull == "billing.manage" } == true,
+                limitTasks = n("limits", "hosted_tasks")?.takeIf { it > 0 }, limitBytes = n("limits", "cloud_bytes")?.takeIf { it > 0 },
+                usedTasks = n("usage", "hosted_tasks"), usedBytes = n("usage", "cloud_bytes"),
             )
         }
     }
