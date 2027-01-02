@@ -63,4 +63,14 @@
     <string name="space_category_marketing_research">Marketing and customer research</string>
     <string name="space_category_commercial_readiness">Commercial readiness</string>
     <string name="space_category_security_infrastructure">Security and infrastructure</string>
+    <!-- Settings → Account & Cloud: use of the Free plan limits (backend PLAN-LIM-01, D-034, D-048). Shown only when the
+         server reports limits (Free); paid plans have none. %1$s / %2$s are already formatted for the locale. -->
+    <string name="cloud_usage_title">Cloud use on the Free plan</string>
+    <string name="cloud_usage_tasks_label">Tasks in the cloud</string>
+    <string name="cloud_usage_tasks_value">%1$s of %2$s tasks</string>
+    <string name="cloud_usage_storage_label">Cloud storage</string>
+    <string name="cloud_usage_storage_value">%1$s of %2$s used</string>
+    <string name="cloud_usage_full">Full. New items stay on this device; deleting tasks, notes or pictures frees room.</string>
+    <string name="cloud_usage_near">Almost full.</string>
+    <string name="cloud_usage_note">Everything stays on this device. Completed task history and settings do not count.</string>
 </resources>

@@ -104,6 +104,7 @@ fun CloudAccountSection(container: AppContainer) {
             },
             modifier = Modifier.testTag("planStatus"),
         )
+        plan?.let { HostedUsageSection(it) }
         HorizontalDivider()
         ListItem(
             headlineContent = { Text("Cloud Sync · " + syncLabel(status.state, session.syncEnabled)) },

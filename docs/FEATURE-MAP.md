@@ -226,6 +226,7 @@ Code: `auth/` (`ApiClient`, `SessionStore`, `AccountRepository`, `CloudAccountSe
 | CLOUD-AUTH-01 | Sign in with a 6-digit email code | Done | Shown only in builds with an API URL. |
 | CLOUD-AUTH-02 | Tokens in EncryptedSharedPreferences | Done | |
 | CLOUD-PLAN-01 | Plan and entitlements from the server | Done | |
+| CLOUD-PLAN-02 | Free plan usage (backend PLAN-LIM-01, D-034, D-048): Settings → Account & Cloud shows tasks in the cloud of `limits.hosted_tasks` and storage used of `limits.cloud_bytes` (`usage.*` of `GET /v1/me/entitlements`), localized numbers and decimal sizes, one accessible meter each (label, value, range; "Almost full" at 90 %, "Full" with how to free room); nothing shown when `limits` are null (paid plans, older servers); no byte amounts on plan cards (D-034) | Done | `auth/HostedUsageSection.kt`, `Entitlements.limitTasks`/`limitBytes`/`usedTasks`/`usedBytes`; `HostedUsageUiTest`, `FreeLimitsSyncTest`. |
 | PLAN-12 | Plan for me safety answers (BL-090, AL1-SPEC-0020 MAGIC-SAFE-06): fixed, neutral words for `CONTENT_NOT_ALLOWED`, `OUTPUT_NOT_ALLOWED`, `SUPPORT_SUGGESTED` (a supportive message, no plan), `SAFETY_UNAVAILABLE` and `SAFETY_COOLDOWN` (Plan for me waits for Retry-After; nothing else is paused); the text is kept, nothing is retried automatically, the rule and the category are never shown; TalkBack announces the answer (polite live region) and focus moves to it | Done | `domain/Planning.kt`, `features/planning/PlanForMe.kt`, `auth/ApiClient.kt` (Retry-After); `PlanningTest`, `PlanForMeSafetyTest`. |
 | CLOUD-CFG-01 | Release: signed discovery of the flavor's environment; debug: local dev server `http://10.0.2.2:8080` (`-PapiBaseUrl` overrides) | Done | A fixed address must be loopback/emulator host or a host of the build's environment. |
 | CLOUD-ENV-01 | Product flavors `prod` and `dev`: application id `com.alondra1.app(.dev)`, name *Todelora (Dev)*, API origin, discovery sources and trusted keys | Done | `BuildEnvironment`, `app/build.gradle.kts`. |
@@ -238,7 +239,7 @@ Code: `auth/` (`ApiClient`, `SessionStore`, `AccountRepository`, `CloudAccountSe
 
 ## 7. Cloud Sync (`SYNC`)
 
-Code: `data/sync/` (`SyncEngine`, `AutoSync`, `WireMapper`, `OutboxRecorder`, `ChangeRecorder`, `SyncWorker`, `AdaptiveSync`, `AdaptivePolicy`, `SyncEvents`, `EditStamps`, `SyncPreferences`), `data/local/SyncEntities.kt`. Tests: `SyncEngineTest`, `AutoSyncTest`, `WireMapperTest`, `RichNotesTest`, `AdaptivePolicyTest`, `EditStampsTest`, `AdaptiveSyncFlowTest`.
+Code: `data/sync/` (`SyncEngine`, `AutoSync`, `WireMapper`, `OutboxRecorder`, `ChangeRecorder`, `SyncWorker`, `AdaptiveSync`, `AdaptivePolicy`, `SyncEvents`, `EditStamps`, `SyncPreferences`), `data/local/SyncEntities.kt`. Tests: `SyncEngineTest`, `AutoSyncTest`, `FreeLimitsSyncTest`, `WireMapperTest`, `RichNotesTest`, `AdaptivePolicyTest`, `EditStampsTest`, `AdaptiveSyncFlowTest`.
 
 | ID | Atomic feature | Status | Notes |
 | --- | --- | --- | --- |
@@ -257,6 +258,7 @@ Code: `data/sync/` (`SyncEngine`, `AutoSync`, `WireMapper`, `OutboxRecorder`, `C
 | SYNC-ADAPT-03 | Sync timing setting (`sync.preferences`): Adaptive or Real-time, every 5/15/30/60 minutes; hidden on servers without it | Done | `auth/SyncTimingSection.kt`, `SyncPreferences`. |
 | SYNC-CONF-03 | Tasks resolve automatically when the server offers it: `conflict_policy: auto` with stable `edited_at` / `field_edited_at` composed per field in the outbox; server task applied, deletes applied, no copy or prompt; `sync_hint` pulls and boosts | Done | `EditStamps`, Room schema 8. Tests: `EditStampsTest`, `AdaptiveSyncFlowTest`, `MigrationTest`. |
 | SYNC-ERR-01 | Plan ended or offline never deletes local data; `TENANT_NOT_FOUND` turns sync off | Done | |
+| SYNC-LIM-01 | Limits (backend PLAN-LIM-01): a push result `rejected` with `LIMIT_REACHED` or `STORAGE_QUOTA_EXCEEDED`, and a note picture or task file upload answered `507 STORAGE_QUOTA_EXCEEDED`, keep the item on this device, add one sync issue with the server's message and hold it in `sync_held` with the usage at that time: no retry at every sync. Held items are queued again when `GET /v1/me/entitlements` shows other limits (another plan) or lower usage; a note whose picture had no room is not sent without it; a task file is marked failed and the task still syncs. A plan limit (`error.limit` `hosted_tasks`/`hosted_bytes`; in push, storage refusals and a new task while the task limit is reached) adds that deleting items frees room; a technical cap says only that the item is still here | Done | Room schema 10. `FreeLimitsSyncTest`, `MigrationTest` (9 → 10). |
 | SYNC-ACCT-01 | Data synced with one account is never synced into another: with another account signed in, the automatic turn-on, turning sync on and syncing are refused with a message and nothing is requested or downloaded; the first account resumes | Done | Analytics spec §9.3 MIG-09. `SyncEngine.otherAccount` (`bound_user` vs `user_id`). |
 | SYNC-MIG-01 | Data made without an account, then an account (analytics spec §9.3) | Done (automated) | `SyncEngineTest`: MIG-06/07/08/11 interrupted first sync, plan ended mid-merge, repeat; MIG-09 other account; MIG-13 600 tasks and a later edit; MIG-01/02/04 `enablingMergesBothSides…`, MIG-03 (D-047: uploaded at sign-in) `nothingIsRecordedBeforeSyncStarts` and `AutoSyncTest.signingInTurnsSyncOnAndMergesGuestTasksWithoutAQuestion`, MIG-05 `aConflictKeepsBothVersions`; `AutoSyncTest` also MIG-09 at sign-in. |
 
@@ -295,7 +297,7 @@ Code: `features/settings/SettingsScreen.kt`, `data/settings/SettingsRepository.k
 
 | Store | Where | Notes |
 | --- | --- | --- |
-| Room `alondra1.db` | app private storage | Version 9. Migrations: 1→2 sync tables, 2→3 rich notes (+ FTS4), 3→4 `sync_issues.copyId`, 4→5 task parity, 5→6 attachments, 6→7 tags, 7→8 outbox edit times (BL-098), 8→9 Todelora Spaces. |
+| Room `alondra1.db` | app private storage | Version 10. Migrations: 1→2 sync tables, 2→3 rich notes (+ FTS4), 3→4 `sync_issues.copyId`, 4→5 task parity, 5→6 attachments, 6→7 tags, 7→8 outbox edit times (BL-098), 8→9 Todelora Spaces, 9→10 `sync_held` (changes held at a plan limit). |
 | Note pictures | `files/notes-assets/<ab>/<sha256>` | Content-addressed. |
 | Settings | DataStore | |
 | Session tokens | EncryptedSharedPreferences | Excluded from device transfer. |
